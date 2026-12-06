@@ -13,10 +13,12 @@ See the [plan](doc/plans/initial-poc.md) and
 
 ## Files and configuration
 
-- [compose.yaml](compose.yaml): official image, persistent state and one
-  repository bind mount.
+- [compose.yaml](compose.yaml): official image, persistent state,
+  repository bind mount and external macvlan attachment.
 - [configs/compose.env](configs/compose.env): non-secret PoC settings and a
   reviewed image reference. These paths are intended, not verified.
+- [configs/compose.env.example](configs/compose.env.example): example of the
+  same non-secret PoC configuration for comparison or a new checkout.
 - [configs/network.env.example](configs/network.env.example): shared
   host-local macvlan inventory template for the optional network helper.
 - [doc/plans/](doc/plans/) and [doc/design/](doc/design/): PoC gates and
@@ -42,17 +44,19 @@ DUPLICATI_SETTINGS_ENCRYPTION_KEY=validation-only \
 ```
 
 This checks Compose syntax and interpolation, not the existence or identity
-of storage, connectivity, credentials or application behavior. No host port
-is published and no UI proxy is configured, so the draft does not yet provide
-a usable administrative access path.
+of storage or the external network, connectivity, credentials or application
+behavior. No host port or UI proxy is configured. The macvlan attachment
+exposes the container's listening services directly on the LAN addresses;
+access restrictions, authentication and TLS must be verified before use.
 
 ## Network inventory
 
-The owner intends to use a shared host-local Internal Infrastructure LAN
-macvlan on `host-node1`, with Duplicati at `192.168.2.9` and
+The owner reports creating the shared host-local `ip-int-services-lan`
+network on `host-node1` and intends Duplicati at `192.168.2.9` and
 `fd8b:2ea0:efa2:6c02:200::9`. Confirm the IPv6 prefix, address availability,
 DNS, parent interface, gateways, pools, and any existing Swarm network
-conflicts before making changes.
+conflicts before making changes. The network creation has not been
+independently verified.
 
 The optional shared helper lives in a separate `docker_compose_tools`
 checkout alongside this one. Copy `configs/network.env.example` to the
@@ -79,8 +83,12 @@ on `host-node2` and Duplicati's `.9` / `::9` on `host-node1` in each
 host's allocation policy. Never remove a shared or Swarm network to resolve
 a conflict without an approved plan.
 
-This file is only an inventory for the helper: the current Compose draft
-does not read it, attach to the network or assign the Duplicati addresses.
+The inventory file is only for the helper; Compose does not read it. Compose
+uses `DUPLICATI_NETWORK`, `DUPLICATI_IPV4` and `DUPLICATI_IPV6` from
+`configs/compose.env` to attach to the existing external network. Add those
+three keys to an existing host checkout's environment file; do not overwrite
+local storage settings or secrets when updating it. Inspect the network and
+verify that its subnets and allocations support both addresses before start.
 Macvlan does not isolate a service to a VLAN by itself; firewall policy,
 UI authentication and TLS still need design and testing. The host normally
 cannot directly reach its own macvlan container without a separate path.
@@ -98,9 +106,9 @@ cannot directly reach its own macvlan container without a separate path.
   The draft deliberately disables automatic container restarts and does not
   implement the required mount guard.
 - Verify the separate `/data` state filesystem and prepare both bind paths
-  with reviewed permissions only on the correct filesystems. Select a secure
-  UI route and test authentication, TLS and access restrictions. Do not
-  publish the UI directly or assume the current Swarm proxy reaches it.
+  with reviewed permissions only on the correct filesystems. Design and test
+  authentication, TLS and access restrictions for the macvlan endpoint.
+  Do not publish a host port or assume the current Swarm proxy reaches it.
 - Independently verify the SFTP host key, allow only approved source paths,
   and monitor missing or stale source artifacts and warning results.
 

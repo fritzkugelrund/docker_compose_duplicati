@@ -38,15 +38,18 @@ the key without exposing it in logs. The draft's environment-based mechanism
 is visible through Docker inspection and is not yet a production secret
 management decision.
 
-The owner intends a shared host-local Internal Infrastructure LAN macvlan
-on `host-node1` for the UI, using `192.168.2.9` and
-`fd8b:2ea0:efa2:6c02:200::9`; confirm the IPv6 prefix and network details.
+The owner reports creating a shared host-local `ip-int-services-lan`
+macvlan on `host-node1` for the UI, intending `192.168.2.9` and
+`fd8b:2ea0:efa2:6c02:200::9`; verify the network and address availability.
 The [network inventory template](../../configs/network.env.example) is
-for the optional shared helper only. It does not configure Compose. No host
-ports, external networks or proxy are configured in the draft; the actual
-attachment, TLS, authentication, firewall policy, allowed hostnames and
-remote access remain open. The image's first-start UI authentication must be
-established securely without exposing its login link or credentials.
+for the optional shared helper only. It does not configure Compose. Compose
+declares the network external and requests the two static addresses from
+its own environment file, without publishing host ports. The attachment is
+not deployed or validated; TLS, authentication, firewall policy, allowed
+hostnames and remote access remain open. The macvlan exposes container
+listeners directly on the LAN, so it is not itself an access control. The
+image's first-start UI authentication must be established securely without
+exposing its login link or credentials.
 
 Automatic restarts are disabled pending a host startup design that verifies
 the correct mounts. Disk disappearance, source unavailability, incomplete

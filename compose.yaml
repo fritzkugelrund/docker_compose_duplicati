@@ -18,4 +18,13 @@ services:
         target: /backup-repositories
         bind:
           create_host_path: false
+    networks:
+      intinfra:
+        ipv4_address: ${DUPLICATI_IPV4:?Set DUPLICATI_IPV4 in configs/compose.env}
+        ipv6_address: ${DUPLICATI_IPV6:?Set DUPLICATI_IPV6 in configs/compose.env}
     restart: "no"
+
+networks:
+  intinfra:
+    external: true
+    name: ${DUPLICATI_NETWORK:?Set DUPLICATI_NETWORK in configs/compose.env}
