@@ -1,0 +1,21 @@
+name: ${COMPOSE_PROJECT_NAME:?Set COMPOSE_PROJECT_NAME in configs/compose.env}
+
+services:
+  duplicati:
+    image: ${DUPLICATI_IMAGE:?Set DUPLICATI_IMAGE in configs/compose.env}
+    environment:
+      TZ: ${TZ:-Europe/Berlin}
+      DUPLICATI__DISABLE_DB_ENCRYPTION: "false"
+      SETTINGS_ENCRYPTION_KEY: ${DUPLICATI_SETTINGS_ENCRYPTION_KEY:?Set DUPLICATI_SETTINGS_ENCRYPTION_KEY separately}
+    volumes:
+      - type: bind
+        source: ${DUPLICATI_DATA_ROOT:?Set DUPLICATI_DATA_ROOT in configs/compose.env}
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${BACKUP_REPOSITORY_ROOT:?Set BACKUP_REPOSITORY_ROOT in configs/compose.env}
+        target: /backup-repositories
+        bind:
+          create_host_path: false
+    restart: "no"
