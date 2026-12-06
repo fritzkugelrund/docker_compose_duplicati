@@ -1,3 +1,4 @@
 .env
 configs/*.local.env
+configs/network.env
 secrets/

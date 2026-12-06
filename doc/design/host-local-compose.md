@@ -10,9 +10,12 @@ The draft pins the multi-platform digest for version 2.4.1.2, which fixes
 a UI failure when saving a new backup in 2.4.1.1. Verify the reference
 again during review and test before promotion.
 
-The proposed `/var/lib/duplicati/poc` bind holds image `/data`, including
+The proposed `/data/docker/duplicati/poc` bind holds image `/data`, including
 settings and local databases. The proposed
-`/data/backup_storage/internal/poc` bind holds backup destinations.
+`/data/backup-storage/internal/poc` bind holds backup destinations. The owner
+reports creating both directories on `host-node1` and checking out this
+repository under `docker-compose-services`; this has not been independently
+verified.
 These paths are separate from one another and from future production state.
 The filesystem UUID, subvolume, state storage and permissions are not yet
 verified on the host. A missing bind path fails container creation, but an
@@ -35,10 +38,15 @@ the key without exposing it in logs. The draft's environment-based mechanism
 is visible through Docker inspection and is not yet a production secret
 management decision.
 
-No host ports, external networks or proxy are configured. The UI route,
-TLS, authentication, firewall policy, allowed hostnames and remote access
-remain open. The image's first-start UI authentication must be established
-securely without exposing its login link or credentials.
+The owner intends a shared host-local Internal Infrastructure LAN macvlan
+on `host-node1` for the UI, using `192.168.2.9` and
+`fd8b:2ea0:efa2:6c02:200::9`; confirm the IPv6 prefix and network details.
+The [network inventory template](../../configs/network.env.example) is
+for the optional shared helper only. It does not configure Compose. No host
+ports, external networks or proxy are configured in the draft; the actual
+attachment, TLS, authentication, firewall policy, allowed hostnames and
+remote access remain open. The image's first-start UI authentication must be
+established securely without exposing its login link or credentials.
 
 Automatic restarts are disabled pending a host startup design that verifies
 the correct mounts. Disk disappearance, source unavailability, incomplete
