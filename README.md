@@ -78,6 +78,73 @@ unlocking with the recovery passphrase. If preparation fails, do not assume
 the disk is unchanged or rerun blindly: the helper reports the retained
 key location for investigation. The example schedule is not active.
 
+### Optional external-disk standby
+
+The opt-in [udev rule template](configs/99-duplicati-disk-standby.rules)
+sets `hdparm -S 60`, approximately **five minutes idle**, on explicitly
+selected physical disks at boot or reconnection. This is a drive-managed
+idle timer, not an immediate sleep command: normal backup I/O should keep
+the disk active. The rotation service is not required for this setting.
+See the [plan](doc/plans/external-disk-standby.md) and
+[design](doc/design/external-disk-standby.md).
+
+Requirements: Linux udev, `/usr/sbin/hdparm`, a stable physical
+`/dev/disk/by-id/` link, and a drive/controller combination that supports
+the ATA standby command. USB bridges may reject or ignore it. No disk is
+selected by the checked-in placeholder.
+
+1. Identify each dedicated prepared disk independently, including its
+   serial number, and choose its exact **whole-disk** hardware link under
+   `/dev/disk/by-id/` (not a partition, LUKS mapper, or filesystem UUID).
+   Confirm that the link resolves to the intended disk. A link can change
+   when a disk is moved to a different enclosure.
+2. Copy the template to a private working file, then replace
+   `REPLACE-WITH-EXACT-DISK-ID` with the link name after `/dev/disk/by-id/`.
+   Repeat the entire rule for each disk. Use exact identities, not glob
+   patterns or a rule that matches every disk. Review for collisions with
+   existing udev or power-management rules. For example:
+
+   ```sh
+   cp -n configs/99-duplicati-disk-standby.rules ~/duplicati-disk-standby.rules
+   # Edit and review ~/duplicati-disk-standby.rules.
+   ```
+
+3. After explicit host-change approval, install the reviewed file as
+   `/etc/udev/rules.d/99-duplicati-disk-standby.rules` and reload udev rules
+   as shown below. First inspect any existing file at that destination:
+   `install` would overwrite it.
+
+   ```sh
+   sudo -A install -o root -g root -m 0644 ~/duplicati-disk-standby.rules \
+     /etc/udev/rules.d/99-duplicati-disk-standby.rules
+   sudo -A udevadm control --reload
+   ```
+
+   Reloading does not apply the rule to a disk already connected. For that
+   disk only, after independently confirming its identity and obtaining
+   approval, apply the same setting:
+
+   ```sh
+   sudo -A hdparm -S 60 /dev/disk/by-id/EXACT-REVIEWED-DISK-ID
+   ```
+
+4. Verify the rule is selected for each disk and absent for unrelated disks
+   with `sudo -A udevadm test --action=add /sys/class/block/DEVICE`; its test output
+   shows the intended `RUN` command but does not execute it. Check the udev
+   journal for errors on an actual connection. After a controlled idle
+   period, use `sudo -A hdparm -C /dev/disk/by-id/EXACT-REVIEWED-DISK-ID`
+   to check power state. Obtain approval before host-side testing; querying
+   or other monitoring may itself affect power state on some hardware.
+
+The kernel and drive may accept the command without actually honoring the
+timeout. Background reads, SMART monitoring, enclosure behavior, controller
+resets, or other power policies can keep a disk awake or change the setting.
+Frequent start/stop cycles may increase wear; monitor drive health and adjust
+the timeout if needed. The rule has not been validated on the target disk.
+To disable it, remove the reviewed host rule after approval and reload udev;
+an already configured drive may retain its current timeout until separately
+changed or power-cycled. No repository operation installs or applies the rule.
+
 ### Separate recovery-material backup
 
 The [recovery backup helper](tools/backup_recovery_material.py) exports

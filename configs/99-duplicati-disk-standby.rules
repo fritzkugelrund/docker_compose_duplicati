@@ -1,0 +1,3 @@
+# Replace the placeholder with the exact disk/by-id link for one prepared disk.
+# Duplicate the rule for each additional explicitly reviewed physical disk.
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", SYMLINK=="disk/by-id/REPLACE-WITH-EXACT-DISK-ID", RUN+="/usr/sbin/hdparm -S 60 $devnode"
