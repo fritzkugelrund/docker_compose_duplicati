@@ -2,3 +2,4 @@
 configs/*.local.env
 configs/*.env
 secrets/
+__pycache__/
