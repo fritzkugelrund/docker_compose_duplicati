@@ -1,0 +1,17 @@
+[Unit]
+Description=Guarded Duplicati
+OnFailure=duplicati-emergency.service
+Requires=docker.service duplicati-monitor.timer
+After=docker.service duplicati-monitor.timer network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /etc/duplicati-guard/duplicati_guard.py start
+ExecStop=/usr/bin/python3 /etc/duplicati-guard/duplicati_guard.py stop
+TimeoutStartSec=240
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

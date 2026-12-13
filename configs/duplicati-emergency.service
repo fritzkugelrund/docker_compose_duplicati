@@ -1,0 +1,8 @@
+[Unit]
+Description=Stop Duplicati after guard failure
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /etc/duplicati-guard/duplicati_guard.py emergency-stop
+TimeoutStartSec=90

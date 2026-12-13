@@ -1,7 +1,10 @@
-# Duplicati host-local Compose proof of concept
+# Duplicati host-local Compose initial deployment
 
-Status: draft; not deployed. This plan covers preparation only. Execution on
-the home-lab host requires explicit owner approval.
+Status: PoC container started on 2026-12-06 with owner approval. Backup
+collection, restore testing, secure UI access and automatic mount safeguards
+remain open. An optional [systemd storage guard](systemd-storage-guard.md)
+has been drafted but must be installed and tested before reliance. Further
+host changes require explicit owner approval.
 
 ## Goal and feasibility
 

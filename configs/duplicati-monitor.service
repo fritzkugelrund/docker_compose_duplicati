@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Duplicati storage
+OnFailure=duplicati-emergency.service
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /etc/duplicati-guard/duplicati_guard.py monitor
+TimeoutStartSec=240

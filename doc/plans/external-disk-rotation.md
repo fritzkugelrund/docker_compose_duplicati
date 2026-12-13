@@ -1,0 +1,58 @@
+# External disk rotation plan
+
+Status: whole-disk-preparation prototype implemented; rotation service is not
+implemented or ready for use.
+
+## Goal and feasibility
+
+Copy a consistent Duplicati repository from the fixed Btrfs filesystem to
+one of an arbitrary number of prepared, encrypted removable Btrfs filesystems.
+Linux LUKS, Btrfs snapshots, rsync and systemd can provide the necessary
+building blocks, but the end-to-end coordination, crash recovery and disk
+identity checks require implementation and testing. A successful rsync is not
+proof that a Duplicati restore will succeed.
+
+The [design](../design/external-disk-rotation.md) records the owner's
+selections and the required safety properties.
+
+## Work and acceptance gates
+
+1. Establish a reliable, version-specific way to prevent Duplicati server
+   queued work while detecting idle and shutting down. The status API reports
+   the queued active task but not every immediately executed operation; the
+   owner accepts the operational access restriction in the design for the
+   PoC. Confirm shutdown cannot silently force-kill queued work.
+2. Verify the actual source subvolume layout and establish a protected,
+   writable snapshot location. Nested subvolumes are not snapshotted
+   recursively.
+3. Design and test the persistent disk identity and rollback state machine,
+   including crashes before and after each Btrfs operation and restoration
+   of a snapshot with a new UUID. Unknown or ambiguous state must fail closed.
+4. Implement scheduled rotation, independently protected per-disk keys and
+   token, prepared-disk validation, safe mount and unlock handling, rsync,
+   recovery, explicit status, exchange guard, monitoring and installation
+   support. Supply a separate explicitly confirmed whole-disk preparation and
+   enrollment helper; automatic rotation must never format or enroll disks.
+5. Test on disposable encrypted Btrfs disks, including two-disk rotation,
+   wrong and absent disks, active jobs, competing requests, host restart,
+   failed and interrupted copies, full disks, rollback, disconnects, unmount
+   failure, and representative independent Duplicati restores.
+6. Document preparation, deployment, permissions, credential recovery,
+   operations, upgrades and limitations. Do not enable services or alter the
+   home-lab hosts without separate approval.
+
+The development host lacks the `btrfs` and `cryptsetup` utilities. With the
+owner's approval, a temporary privileged Ubuntu container loaded the host's
+Btrfs kernel module and used an encrypted loop-backed Btrfs filesystem. A
+read-only snapshot retained the original content after a write to its source;
+a writable snapshot of it restored that content with a different UUID. The
+test mapper and loop device were released and the container was removed.
+This only verifies the underlying operations, not the rotation workflow,
+crash recovery, storage guard interaction or Duplicati restores.
+
+The earlier partition-based preparation helper was exercised on an explicitly
+partitioned disposable loop device. It created a LUKS2 container, a Btrfs
+filesystem and a subvolume, enrolled their UUIDs, and its separate test
+recovery passphrase was accepted. The changed whole-disk validation and
+workflow have not yet been exercised on a disposable whole disk. This does
+not establish that the helper or rotation service is ready for production.

@@ -1,0 +1,5 @@
+{
+  "external_mount": "/data/backup-storage/external",
+  "schedule": "Mon,Wed,Fri *-*-* 02:00:00",
+  "disks": []
+}
