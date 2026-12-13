@@ -1,22 +1,89 @@
 # Duplicati host-local Compose
 
-Duplicati proof of concept on `host-node1`. Duplicati
-will pull completed, application-consistent backup artifacts from remote
-sources and store its repository on the host's internal backup disk.
-Off-site disk rotation is separate and not implemented here.
+Duplicati proof of concept on `host-node1`. Duplicati pulls completed,
+application-consistent backup artifacts from remote sources and stores its
+repository on the host's internal backup disk. An experimental manual
+off-site disk rotation runner is included.
 
 ## External rotation work in progress
 
 The [rotation plan](doc/plans/external-disk-rotation.md) and
 [design](doc/design/external-disk-rotation.md) describe the intended service.
-**The rotation service, scheduling, exchange guard and automatic rollback are
-not implemented. Do not rely on the preparation helper for production yet.**
+**The manual runner is untested end to end on real disks. Use disposable
+media only. Scheduling and the exchange-monitor service are not implemented.**
 
-The unfinished rotation API client supports verified bridge access and
-refresh-token authentication in local tests, but is not yet connected to a
-rotation workflow or tested against the deployed server. Credential
-provisioning, crash recovery and end-to-end testing remain prerequisites; no
-rotation timer or service is installed by this repository.
+A prototype connects disk unlocking and mounting, Duplicati coordination,
+read-only source snapshots, rsync and journaled external rollback. Its
+failure-path tests use simulated devices; they do not prove that a copied
+Duplicati repository is restorable.
+
+The unfinished rotation API client has successfully retrieved authenticated
+status twice over the host bridge, rotating its refresh credentials each time.
+The manual runner uses this client. Live pause/resume, crash recovery and
+end-to-end testing remain prerequisites; no rotation timer or service is
+installed by this repository.
+
+### Manual disposable rotation
+
+Review the [design](doc/design/external-disk-rotation.md) and verify both
+disk and source identities before a test. The runner temporarily stops
+Duplicati and writes to the selected external disk. It neither formats nor
+enrolls disks. Do not use Duplicati, run independent repository writers,
+change mounts or start the storage guard during a run. The API's idle check
+is not a global writer lock. The storage guard and monitor must be inactive
+and disabled.
+
+1. Merge `state_directory`, `source` and `api` from the
+   [example](configs/rotation.json.example) into the existing root-owned
+   `rotation.json`; **preserve its existing `disks` array** and per-disk
+   keys. Verify all example paths, UUIDs, container and API settings for
+   the host. The config must be mode `0600`; keys and refresh credentials
+   remain separately protected. Do not replace the live config with the
+   example's empty disk list.
+2. Create the configured state directory as root, mode `0700`. Initialize
+   the journal **only once**, after checking that no earlier rotation state
+   or incomplete copy needs recovery:
+
+   ```sh
+   sudo -A install -d -o root -g root -m 0700 /var/lib/duplicati-backup-rotation
+   sudo -A python3 tools/rotation_manual.py init \
+     --config /etc/duplicati-backup-rotation/rotation.json
+   ```
+
+3. Check the journal, confirm the selected enrolled LUKS UUID and that
+   Duplicati is idle, then explicitly run against disposable media:
+
+   ```sh
+   sudo -A python3 tools/rotation_manual.py status \
+     --config /etc/duplicati-backup-rotation/rotation.json
+   sudo -A python3 tools/rotation_manual.py run \
+     --config /etc/duplicati-backup-rotation/rotation.json \
+     --disk ENROLLED-LUKS-UUID --disposable
+   ```
+
+The runner reports progress to stderr and exits successfully only after the
+snapshot is cleaned up and the external disk is unmounted and locked.
+Verify a separate Duplicati restore before relying on the copy. The example
+schedule is not active and inserting a disk does not initiate a run.
+
+If interrupted or an error occurs, inspect the output, journal, Duplicati
+state, source-operation marker, mounts and mapper before retrying or
+removing a disk. An uncertain pause or stop deliberately leaves
+`source-operation.json` in the state directory and blocks further runs;
+do not remove it or reinitialize the journal without investigating.
+An unfinished external transaction can be recovered with the same disk
+after any pre-existing mapper and mount have been safely resolved:
+
+```sh
+sudo -A python3 tools/rotation_manual.py recover-external \
+  --config /etc/duplicati-backup-rotation/rotation.json \
+  --disk ENROLLED-LUKS-UUID
+```
+
+The runner does not automatically recover an interrupted source operation,
+clear exchange holds, monitor removal, or prove that a disk is safe to
+remove after an error. Preserve the journal as recovery material, but
+inspect disk identities and transactions before using an older journal copy.
 
 The prototype [preparation helper](tools/prepare_rotation_disk.py) is separate
 from the service. It requires root, an interactive terminal, an explicitly
@@ -58,14 +125,13 @@ holders before confirmation; do not hotplug it during preparation. It does
 not change existing disks unless explicitly invoked for them. Use only a
 disposable test disk until the prototype is validated and rotation is ready.
 
-The eventual host prerequisites include Python 3, systemd, Docker Compose,
+The host prerequisites include Python 3, systemd, Docker,
 `cryptsetup`, `btrfs-progs`, `rsync`, and `util-linux` (`lsblk`, `blkid`,
 `mount` and `umount`). Host keys and recovery passphrases must be protected
 and backed up separately off-site. The example
 [rotation configuration](configs/rotation.json.example) is only a starting
-point, not an installed or functional service configuration. Installation,
-scheduling and activation instructions will follow once the service and its
-failure recovery have been implemented and tested.
+point, not an installed service configuration. Scheduling and service
+activation instructions will follow once they are implemented and tested.
 
 For disposable testing only, copy the example to a root-owned configuration
 file and create a root-owned key directory with mode `0700`. Then run the
@@ -594,8 +660,9 @@ with explicit approval after checking that no other containers use it.
 Following the 2026-12-13 recreation, HTTPS returned 200 from the host over
 the bridge and from a LAN peer over both IP families using the owner's public
 CA; both container default routes used the macvlan. The CA was supplied
-explicitly for the tests, not installed. Authenticated API access, reboot
-persistence and backup-source connectivity remain untested.
+explicitly for those tests. Authenticated API status was verified later as
+described below; reboot persistence and backup-source connectivity remain
+untested.
 
 ### Rotation API credentials (prototype)
 
@@ -604,8 +671,10 @@ The [authentication plan](doc/plans/rotation-api-authentication.md) and
 Its `login` command prompts for the Duplicati UI password without saving it,
 and stores a refresh token and nonce instead. Duplicati rotates both whenever
 the client obtains an access token. The credentials provide broad server
-access: do not paste them into chat or put them in Git. The prototype has
-only been tested with a synthetic server and does not implement rotation.
+access: do not paste them into chat or put them in Git. On 2026-12-13 the
+owner provisioned the CA and logged in on `host-node1`; two authenticated
+status calls succeeded over verified HTTPS with refresh-token rotation.
+Live pause/resume and the rotation workflow remain untested.
 
 After separate approval for host writes and Duplicati authentication, use a
 root-owned, mode-0700 directory whose parent path is protected. Verify the

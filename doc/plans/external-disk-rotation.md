@@ -1,7 +1,7 @@
 # External disk rotation plan
 
-Status: whole-disk-preparation prototype implemented; rotation service is not
-implemented or ready for use.
+Status: preparation and manual-runner prototypes implemented; scheduled
+rotation service is not implemented or ready for production.
 
 ## Goal and feasibility
 
@@ -24,12 +24,21 @@ The host cannot currently reach Duplicati's macvlan addresses directly.
 The owner instead selected a separate Docker bridge alongside the existing
 macvlan; it is deployed and verified with curl using a supplied CA and
 address mapping. See the [network plan](../../../../doc/plans/host-node1-macvlan-access.md).
-The HTTPS API client implements mapped connections and refresh-token rotation
-tested against a synthetic server. Credential provisioning, actual Duplicati
-integration, rotation orchestration and end-to-end tests remain outstanding.
+The HTTPS API client implements mapped connections and refresh-token rotation.
+The owner provisioned credentials, and two authenticated status calls
+succeeded against Duplicati. Live pause/resume, rotation orchestration and
+end-to-end tests remain outstanding.
 See the [authentication plan](rotation-api-authentication.md).
 
 ## Work and acceptance gates
+
+A manual runner connects enrolled-disk selection and mounting, source-side
+coordination, the journal, Btrfs snapshots, rsync and rollback. Tests simulate
+interruption at journal and disk-operation boundaries and exercise rsync on
+temporary files. The complete workflow, actual Btrfs/LUKS operations, live
+pause/resume and restore remain untested. Interrupted source operations need
+operator investigation. This is not a scheduled service; use disposable media
+only until the acceptance gates below are met.
 
 1. Establish a reliable, version-specific way to prevent Duplicati server
    queued work while detecting idle and shutting down. The status API reports

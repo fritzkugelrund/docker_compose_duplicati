@@ -61,8 +61,8 @@ selected for host-to-Duplicati access. The Compose draft attaches Duplicati
 to it with a static IPv4 address and sets the macvlan gateway priority
 higher. It was deployed on 2026-12-13; both container default routes used
 the macvlan afterward. HTTPS returned 200 from the host over the bridge and
-from a LAN peer over both IP families using the owner's public CA. API
-access remains unverified. The
+from a LAN peer over both IP families using the owner's public CA. Two
+authenticated API status calls subsequently succeeded over the bridge. The
 bridge does not itself enforce host-only access. Review certificate trust,
 identity, UI allowed hosts and firewall policy before use.
 

@@ -34,9 +34,11 @@ must not be stored.
    deployment require separate approval; verify with the real server only
    after obtaining it.
 
-The client and interactive provisioning are implemented and tested against
-a synthetic TLS server. No real credentials were provisioned and no host
-changes or deployed-server authentication tests were performed.
+The client and interactive provisioning were tested against a synthetic TLS
+server. On 2026-12-13 the owner provisioned the public CA and logged in
+interactively on `host-node1`; two authenticated status calls succeeded via
+the mapped bridge with verified TLS and refresh-token rotation. Live
+pause/resume and rotation workflow testing remain outstanding.
 
 See the [authentication design](../design/rotation-api-authentication.md)
 and the [rotation plan](external-disk-rotation.md). The rotation service
