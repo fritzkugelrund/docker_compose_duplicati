@@ -5,6 +5,26 @@ Status: preparation prototype implemented; rotation service not implemented. See
 
 ## Selected behavior
 
+- For the current PoC the repository bind source is an ordinary `poc`
+  directory inside the `internal-backup` Btrfs subvolume. Snapshot that
+  parent subvolume read-only and copy only the configured repository
+  directory from the snapshot; do not migrate or copy unrelated siblings.
+  Verify the parent identity and reject nested subvolumes or mounts within
+  the repository, because Btrfs snapshots do not recursively snapshot them.
+- Host-side Duplicati API access is planned over the deployed separate Docker
+  bridge, alongside the existing macvlan. Its
+  [network design](../../../../doc/design/host-node1-macvlan-access.md)
+  records verified HTTPS using an explicitly supplied CA and curl address
+  mapping. The rotation API client implements equivalent address mapping
+  and refresh-token authentication; separately provisioned trust and
+  credentials and real-server testing remain outstanding. See the
+  [authentication design](rotation-api-authentication.md).
+- The rotation API client must authenticate with separately provisioned
+  root-only refresh credentials, use verified HTTPS without proxies or redirects,
+  reject unknown status shapes, and pause only when the server is running
+  with no active or queued task. After pausing it must recheck the state.
+  An uncertain pause result requires operator investigation rather than an
+  automatic resume. This is not a complete writer lock.
 - The rotation service must not format disks or initialize missing
   subvolumes. A separate, explicitly invoked preparation helper may format
   a specifically selected whole disk after displaying its identity and
@@ -15,7 +35,7 @@ Status: preparation prototype implemented; rotation service not implemented. See
   eligible disk, mount its prepared filesystem and use a common external
   mount location. Skip missed schedules; inserting a disk does not trigger a
   catch-up run.
-- Use a separately provisioned root-only Duplicati authentication token.
+- Use separately provisioned root-only Duplicati refresh credentials.
   While the source is safely quiescent, stop Duplicati, create a read-only
   internal snapshot and restart it before the potentially long copy.
 - Preserve the last successful external state as a read-only Btrfs snapshot,

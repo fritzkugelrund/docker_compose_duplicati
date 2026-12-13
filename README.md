@@ -12,6 +12,12 @@ The [rotation plan](doc/plans/external-disk-rotation.md) and
 **The rotation service, scheduling, exchange guard and automatic rollback are
 not implemented. Do not rely on the preparation helper for production yet.**
 
+The unfinished rotation API client supports verified bridge access and
+refresh-token authentication in local tests, but is not yet connected to a
+rotation workflow or tested against the deployed server. Credential
+provisioning, crash recovery and end-to-end testing remain prerequisites; no
+rotation timer or service is installed by this repository.
+
 The prototype [preparation helper](tools/prepare_rotation_disk.py) is separate
 from the service. It requires root, an interactive terminal, an explicitly
 selected whole disk, and exact path confirmation before formatting.
@@ -256,7 +262,7 @@ See the [plan](doc/plans/initial-deployment.md) and
 ## Files and configuration
 
 - [compose.yaml](compose.yaml): official image, persistent state,
-  repository bind mount and external macvlan attachment.
+  repository bind mount, external macvlan and host-access bridge attachments.
 - [configs/compose.env.example](configs/compose.env.example): non-secret PoC
   configuration template. The local `configs/compose.env` is ignored by Git.
 - [configs/network.env.example](configs/network.env.example): shared
@@ -299,7 +305,7 @@ DUPLICATI_SETTINGS_ENCRYPTION_KEY=validation-only \
 ```
 
 This checks Compose syntax and interpolation, not the existence or identity
-of storage or the external network, connectivity, credentials or application
+of storage or the external networks, connectivity, credentials or application
 behavior. No host port or UI proxy is configured. The macvlan attachment
 exposes the container's listening services directly on the LAN addresses;
 access restrictions, authentication and TLS must be verified before use.
@@ -515,6 +521,136 @@ verify that its subnets and allocations support both addresses before start.
 Macvlan does not isolate a service to a VLAN by itself; firewall policy,
 UI authentication and TLS still need design and testing. The host normally
 cannot directly reach its own macvlan container without a separate path.
+
+### Host-access bridge
+
+The Compose draft also requires an externally managed Docker bridge named
+`ip-int-services-host-bridge`. It keeps the existing macvlan addresses and assigns
+Duplicati a separate static bridge IPv4 address. The macvlan has higher
+gateway priority so it remains the intended IPv4 and IPv6 egress path.
+Compose 2.33.1 or later is required. This is not a host port publication;
+an internal Docker bridge is not a substitute for authentication or firewall
+rules, and other containers attached to it may reach Duplicati.
+
+On `host-node1`, the bridge was replaced on 2026-12-13 with subnet
+`172.30.255.0/24`, bridge gateway `172.30.255.1` and Duplicati
+`172.30.255.13`. Before another deployment, inspect all
+Docker network subnets, host and VPN routes, LAN and remote site allocations,
+and any existing network of this name. Do not create or adopt a conflicting
+network or assume these addresses are reserved. If choosing another subnet,
+adjust both the creation command and the bridge address below consistently.
+The bridge is external to Compose so `docker compose down` does not remove a
+potentially shared network.
+
+For an existing deployment using `macvlan-host-bridge` on the same subnet,
+Docker cannot rename the network or create the replacement with an overlapping
+subnet. Review its users and a rollback plan, pause Duplicati, and obtain
+approval before stopping and recreating the container and replacing the empty
+old network. Preserve the existing image, mounts and settings key. A restart
+may clear the pause state.
+
+After review and explicit approval for host changes, and only if the network
+does not exist, create the reviewed bridge:
+
+```sh
+docker network create --driver bridge --internal \
+  --subnet 172.30.255.0/24 --gateway 172.30.255.1 ip-int-services-host-bridge
+```
+
+Inspect the resulting network's driver, internal flag, subnet, gateway and
+attached containers. Set `DUPLICATI_HOST_BRIDGE_IPV4=172.30.255.13` in the
+existing private `configs/compose.env`, replacing any previous value rather
+than adding a duplicate; preserve all other values. Check
+that the address is free and the gateway and network properties match before
+starting. Recreating Duplicati interrupts it: first verify it is idle, check
+the mounts and key, retain a rollback copy of the previous Compose configuration
+and image, and obtain explicit approval. The optional guard uses its own
+installed Compose snapshot: coordinate that snapshot and any active guard
+before recreation, or it can revert the network attachment.
+
+After an approved recreation, verify both network attachments and the container's
+IPv4/IPv6 default routes, host access to the bridge IP, LAN access over both
+macvlan addresses, DNS and backup-source connectivity. A trusted HTTPS
+certificate must match the name or IP used by the client. The observed
+Duplicati certificate covers `backup.int.harzweg.lan` and the existing LAN
+IPs, but not the bridge IP. For a connectivity test, with a separately
+verified trust anchor:
+
+```sh
+curl --noproxy '*' --cacert /path/to/trusted-ca.pem \
+  --connect-to backup.int.harzweg.lan:8200:172.30.255.13:8200 \
+  https://backup.int.harzweg.lan:8200/
+```
+
+This preserves certificate verification against `backup.int.harzweg.lan` while
+connecting to the bridge. Do not use `--insecure`. The unfinished rotation
+API client supports the same mapping but has not been tested against the
+deployed server.
+Recheck Duplicati's allowed-host settings if necessary. If verification fails,
+restore the reviewed previous Compose and environment, recreate the container
+using the same image and mounts, and verify LAN access. Remove the bridge only
+with explicit approval after checking that no other containers use it.
+
+Following the 2026-12-13 recreation, HTTPS returned 200 from the host over
+the bridge and from a LAN peer over both IP families using the owner's public
+CA; both container default routes used the macvlan. The CA was supplied
+explicitly for the tests, not installed. Authenticated API access, reboot
+persistence and backup-source connectivity remain untested.
+
+### Rotation API credentials (prototype)
+
+The [authentication plan](doc/plans/rotation-api-authentication.md) and
+[design](doc/design/rotation-api-authentication.md) describe the prototype.
+Its `login` command prompts for the Duplicati UI password without saving it,
+and stores a refresh token and nonce instead. Duplicati rotates both whenever
+the client obtains an access token. The credentials provide broad server
+access: do not paste them into chat or put them in Git. The prototype has
+only been tested with a synthetic server and does not implement rotation.
+
+After separate approval for host writes and Duplicati authentication, use a
+root-owned, mode-0700 directory whose parent path is protected. Verify the
+public CA certificate's identity independently, then install a root-owned
+copy there without overwriting an existing file. For example, with the
+already prepared `/etc/duplicati-backup-rotation/private` directory:
+
+```sh
+sudo -A sh -c 'set -eu; umask 077; set -C; cat "$1" > "$2"' _ \
+  '/home/nodeadmin/Downloads/Firpo UG Harzweg LAN CA_crt.pem' \
+  /etc/duplicati-backup-rotation/private/duplicati-ca.pem
+```
+
+Inspect the directory and target first; do not use this command if the target
+already exists. An authorized operator can then log in interactively:
+
+```sh
+sudo -A python3 tools/duplicati_rotation_api.py login \
+  --url https://backup.int.harzweg.lan:8200 --connect-ip 172.30.255.13 \
+  --ca-file /etc/duplicati-backup-rotation/private/duplicati-ca.pem \
+  --credentials /etc/duplicati-backup-rotation/private/api-credentials.json
+```
+
+The command requires a terminal and a root-owned private directory. The
+credential file and its lock must remain root-owned and mode 0600 or stricter.
+The CA must be a nonempty, root-owned regular PEM file, not a symlink or
+group/world writable. Keep every parent directory protected from unauthorized changes.
+The password is not stored, but the refresh token and nonce are sensitive.
+With approval, check the API and rotate the refresh token once with:
+
+```sh
+sudo -A python3 tools/duplicati_rotation_api.py status \
+  --url https://backup.int.harzweg.lan:8200 --connect-ip 172.30.255.13 \
+  --ca-file /etc/duplicati-backup-rotation/private/duplicati-ca.pem \
+  --credentials /etc/duplicati-backup-rotation/private/api-credentials.json
+```
+
+The output reports `program_state` and whether queued/active work is absent;
+it is not a comprehensive writer lock. Refresh state is serialized and
+durably marked pending before each refresh. If a refresh or persistence
+fails or is interrupted, the client refuses to replay the old token. Inspect
+the error and re-run the login command with `--replace` for that same origin;
+do not manually delete the `.pending` or `.lock` files. Refresh credentials
+can also expire after inactivity or be revoked; they require re-login.
+Login does not restart Duplicati, but creates a server-side token family.
 
 ## Before starting or updating
 

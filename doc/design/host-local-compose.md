@@ -56,6 +56,16 @@ listeners directly on the LAN, so it is not itself an access control. The
 image's first-start UI authentication must be established securely without
 exposing its login link or credentials.
 
+A separate externally managed Docker bridge, `ip-int-services-host-bridge`, is
+selected for host-to-Duplicati access. The Compose draft attaches Duplicati
+to it with a static IPv4 address and sets the macvlan gateway priority
+higher. It was deployed on 2026-12-13; both container default routes used
+the macvlan afterward. HTTPS returned 200 from the host over the bridge and
+from a LAN peer over both IP families using the owner's public CA. API
+access remains unverified. The
+bridge does not itself enforce host-only access. Review certificate trust,
+identity, UI allowed hosts and firewall policy before use.
+
 Docker automatic restarts are disabled. The optional systemd guard checks
 mounts and backing devices, but cannot detect every storage fault.
 Source unavailability, incomplete

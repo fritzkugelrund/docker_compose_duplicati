@@ -15,6 +15,20 @@ proof that a Duplicati restore will succeed.
 The [design](../design/external-disk-rotation.md) records the owner's
 selections and the required safety properties.
 
+The current PoC repository is an ordinary directory inside the
+`internal-backup` subvolume. The owner selected snapshotting the parent and
+copying only that repository directory rather than migrating it to a new
+subvolume. The implementation must verify that layout before each copy.
+
+The host cannot currently reach Duplicati's macvlan addresses directly.
+The owner instead selected a separate Docker bridge alongside the existing
+macvlan; it is deployed and verified with curl using a supplied CA and
+address mapping. See the [network plan](../../../../doc/plans/host-node1-macvlan-access.md).
+The HTTPS API client implements mapped connections and refresh-token rotation
+tested against a synthetic server. Credential provisioning, actual Duplicati
+integration, rotation orchestration and end-to-end tests remain outstanding.
+See the [authentication plan](rotation-api-authentication.md).
+
 ## Work and acceptance gates
 
 1. Establish a reliable, version-specific way to prevent Duplicati server
