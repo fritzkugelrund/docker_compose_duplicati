@@ -190,10 +190,8 @@ See the [plan](doc/plans/initial-deployment.md) and
 
 - [compose.yaml](compose.yaml): official image, persistent state,
   repository bind mount and external macvlan attachment.
-- [configs/compose.env](configs/compose.env): non-secret PoC settings and a
-  reviewed image reference. These paths are intended, not verified.
-- [configs/compose.env.example](configs/compose.env.example): example of the
-  same non-secret PoC configuration for comparison or a new checkout.
+- [configs/compose.env.example](configs/compose.env.example): non-secret PoC
+  configuration template. The local `configs/compose.env` is ignored by Git.
 - [configs/network.env.example](configs/network.env.example): shared
   host-local macvlan inventory template for the optional network helper.
 - [tools/](tools/): optional host-side systemd installation and storage
@@ -205,6 +203,19 @@ Use a standalone checkout on the service host; the parent project checkout
 under `external/` is for development. Keep the PoC state and repositories
 separate from any future production deployment. Each Duplicati backup job
 must use its own destination folder beneath `/backup-repositories`.
+
+For a new checkout, create the local configuration without overwriting an
+existing one:
+
+```sh
+cp -n configs/compose.env.example configs/compose.env
+```
+
+Review and adapt its image, network, storage paths and filesystem identities
+before use. Keep secrets in their separately provisioned locations.
+When updating an existing checkout where `configs/compose.env` is tracked,
+back it up outside the checkout first: the Git update removing the tracked
+file may delete the local copy. Restore your host-specific file afterward.
 
 The settings database is configured for encryption. Supply
 `DUPLICATI_SETTINGS_ENCRYPTION_KEY` separately and keep the real key, UI
