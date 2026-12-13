@@ -107,14 +107,13 @@ class BtrfsExternal:
         path = self._path(name)
         try:
             metadata = path.lstat()
-            mount_metadata = self.mount.stat()
         except FileNotFoundError:
             self.verify()
             return None
         except OSError as exc:
             raise ExternalCopyError(f"Cannot inspect {path}: {exc}") from exc
-        if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_ino != 256
-                or metadata.st_dev != mount_metadata.st_dev):
+        # verify() rejects nested mounts; Btrfs subvolume device IDs can differ.
+        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_ino != 256:
             raise ExternalCopyError(f"Expected a local Btrfs subvolume at {path}")
         if run(["btrfs", "subvolume", "list", "-o", str(path)]).strip():
             raise ExternalCopyError(f"Nested subvolumes are not supported in {path}")

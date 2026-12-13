@@ -287,7 +287,7 @@ class ExternalCopyTests(unittest.TestCase):
 
     def test_subvolume_inspection_requires_local_subvolume_and_parses_identity(self):
         disk = external.BtrfsExternal("/verified/mount", "/dev/mapper/test", FILESYSTEM)
-        metadata = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_ino=256, st_dev=42)
+        metadata = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_ino=256, st_dev=43)
         mount = SimpleNamespace(st_dev=42)
         show = f"Name: current\nUUID: {CURRENT}\nParent UUID: {DISK}\nReceived UUID: -\n"
         with patch.object(disk, "verify"), \
@@ -301,6 +301,19 @@ class ExternalCopyTests(unittest.TestCase):
                 patch.object(external, "run", return_value="nested subvolume"):
             with self.assertRaisesRegex(external.ExternalCopyError, "Nested subvolumes"):
                 disk.inspect(external.CURRENT)
+
+    def test_subvolume_inspection_rejects_symlink_and_regular_directory(self):
+        disk = external.BtrfsExternal("/verified/mount", "/dev/mapper/test", FILESYSTEM)
+        mount = SimpleNamespace(st_dev=42)
+        for metadata in (
+                SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_ino=256, st_dev=42),
+                SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_ino=257, st_dev=42)):
+            with self.subTest(mode=metadata.st_mode, inode=metadata.st_ino), \
+                    patch.object(disk, "verify"), \
+                    patch.object(Path, "lstat", return_value=metadata), \
+                    patch.object(Path, "stat", return_value=mount):
+                with self.assertRaisesRegex(external.ExternalCopyError, "Btrfs subvolume"):
+                    disk.inspect(external.CURRENT)
 
 
 if __name__ == "__main__":

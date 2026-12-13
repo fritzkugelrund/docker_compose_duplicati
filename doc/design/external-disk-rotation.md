@@ -106,6 +106,11 @@ intermediate layout, including an interrupted rename, and refuses any other
 layout. Btrfs metadata is flushed before recording a transition that depends
 on it and before clearing the transaction.
 
+Btrfs subvolumes can report a different `st_dev` from their top-level
+filesystem mount. The runner must not reject them for that reason. It instead
+verifies the top-level mount and backing mapper, rejects nested mounts and
+symlinks, and checks the subvolume's Btrfs UUID before mutation.
+
 The external-copy component is not a public command. Its caller must hold a
 separate exclusive operation lock, validate the LUKS device and its mapping,
 mount the enrolled filesystem privately, and provide a verified, read-only

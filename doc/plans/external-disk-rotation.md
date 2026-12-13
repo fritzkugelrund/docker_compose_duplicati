@@ -40,6 +40,13 @@ pause/resume and restore remain untested. Interrupted source operations need
 operator investigation. This is not a scheduled service; use disposable media
 only until the acceptance gates below are met.
 
+On the first manual test on `host-node1`, Duplicati was stopped, a source
+snapshot was created, and Duplicati restarted. The run failed before copying
+because it incorrectly required an external subvolume's device ID to match
+its top-level mount. A read-only inspection confirmed distinct device IDs on
+the prepared disk; the check was corrected and tested. A full external copy
+and independent restore remain unverified.
+
 1. Establish a reliable, version-specific way to prevent Duplicati server
    queued work while detecting idle and shutting down. The status API reports
    the queued active task but not every immediately executed operation; the
