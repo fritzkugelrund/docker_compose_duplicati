@@ -36,6 +36,81 @@ class EnrollmentTests(unittest.TestCase):
 
 
 class MountTests(unittest.TestCase):
+    def test_unknown_filesystem_confirmation_and_decline_cleanup(self):
+        for answer in ("y", "n"):
+            with self.subTest(answer=answer), \
+                    patch.object(inspection, "_unmounted_empty"), \
+                    patch.object(inspection, "find_enrolled_disk", return_value=("/dev/sdz", {})), \
+                    patch.object(inspection.os.path, "lexists", return_value=False), \
+                    patch.object(inspection.sys.stdin, "isatty", return_value=True), \
+                    patch.object(inspection.subprocess, "run", return_value=SimpleNamespace(returncode=0)), \
+                    patch.object(inspection, "verify_mapping", return_value=(42, FS)), \
+                    patch.object(inspection, "verify_mount") as verify_mount, \
+                    patch.object(inspection, "run") as run, \
+                    patch("builtins.input", return_value=answer):
+                if answer == "y":
+                    inspection.mount_disk(LUKS, TARGET, None, None)
+                    verify_mount.assert_called_once_with(TARGET, 42, FS)
+                    self.assertEqual(run.call_args.args[0][0], "mount")
+                else:
+                    with self.assertRaisesRegex(inspection.InspectionError, "declined"):
+                        inspection.mount_disk(LUKS, TARGET, None, None)
+                    verify_mount.assert_not_called()
+                    self.assertEqual(run.call_args.args[0][:2], ["cryptsetup", "close"])
+
+    def test_unmount_without_known_uuid_decline_leaves_mount_untouched(self):
+        with patch.object(inspection, "verify_mapping", return_value=(42, FS)), \
+                patch.object(inspection, "verify_mount"), \
+                patch.object(inspection.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", return_value="n"), patch.object(inspection, "run") as run:
+            with self.assertRaisesRegex(inspection.InspectionError, "declined"):
+                inspection.unmount_disk(LUKS, TARGET, None)
+            run.assert_not_called()
+
+    def test_unmount_without_known_uuid_confirms_before_unmounting(self):
+        events = []
+        with patch.object(inspection, "verify_mapping", return_value=(42, FS)), \
+                patch.object(inspection, "verify_mount"), patch.object(inspection, "_unmounted_empty"), \
+                patch.object(inspection.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", side_effect=lambda _: events.append("confirm") or "Y"), \
+                patch.object(inspection, "run", side_effect=lambda command: events.append(command[0])):
+            inspection.unmount_disk(LUKS, TARGET, None)
+        self.assertEqual(events, ["confirm", "umount", "cryptsetup"])
+
+    def test_declined_mount_does_not_close_if_target_is_ambiguous(self):
+        with patch.object(inspection, "_unmounted_empty",
+                          side_effect=[None, inspection.RotationDiskError("target changed")]), \
+                patch.object(inspection, "find_enrolled_disk", return_value=("/dev/sdz", {})), \
+                patch.object(inspection.os.path, "lexists", return_value=False), \
+                patch.object(inspection.sys.stdin, "isatty", return_value=True), \
+                patch.object(inspection.subprocess, "run", return_value=SimpleNamespace(returncode=0)), \
+                patch.object(inspection, "verify_mapping", return_value=(42, FS)), \
+                patch("builtins.input", return_value="n"), patch.object(inspection, "run") as run:
+            with self.assertRaisesRegex(inspection.InspectionError, "target changed"):
+                inspection.mount_disk(LUKS, TARGET, None, None)
+            run.assert_not_called()
+
+    def test_changed_mapping_during_confirmation_is_not_mounted(self):
+        with patch.object(inspection, "_unmounted_empty"), \
+                patch.object(inspection, "find_enrolled_disk", return_value=("/dev/sdz", {})), \
+                patch.object(inspection.os.path, "lexists", return_value=False), \
+                patch.object(inspection.sys.stdin, "isatty", return_value=True), \
+                patch.object(inspection.subprocess, "run", return_value=SimpleNamespace(returncode=0)), \
+                patch.object(inspection, "verify_mapping", side_effect=[(42, FS), (43, FS)]), \
+                patch("builtins.input", return_value="y"), patch.object(inspection, "run") as run:
+            with self.assertRaisesRegex(inspection.InspectionError, "changed during confirmation"):
+                inspection.mount_disk(LUKS, TARGET, None, None)
+            run.assert_not_called()
+
+    def test_confirmation_rejects_noninteractive_input_and_eof(self):
+        with patch.object(inspection.sys.stdin, "isatty", return_value=False):
+            with self.assertRaisesRegex(inspection.InspectionError, "interactive terminal"):
+                inspection.confirm_filesystem(FS)
+        with patch.object(inspection.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", side_effect=EOFError):
+            with self.assertRaisesRegex(inspection.InspectionError, "declined"):
+                inspection.confirm_filesystem(FS)
+
     def test_key_and_rescue_mounts_are_read_only(self):
         for key in (Path("/etc/private/key"), None):
             with self.subTest(key=key):
@@ -45,7 +120,7 @@ class MountTests(unittest.TestCase):
                         patch.object(inspection, "_private_file"), \
                         patch.object(inspection.os.path, "lexists", return_value=False), \
                         patch.object(inspection.sys.stdin, "isatty", return_value=True), \
-                        patch.object(inspection, "verify_mapping", return_value=42), \
+                        patch.object(inspection, "verify_mapping", return_value=(42, FS)), \
                         patch.object(inspection, "verify_mount") as verify, \
                         patch.object(inspection, "run") as run, \
                         patch.object(inspection.subprocess, "run",
@@ -68,7 +143,7 @@ class MountTests(unittest.TestCase):
                 patch.object(inspection, "find_enrolled_disk", return_value=("/dev/sdz", {})), \
                 patch.object(inspection, "_private_file"), \
                 patch.object(inspection.os.path, "lexists", return_value=False), \
-                patch.object(inspection, "verify_mapping", return_value=42), \
+                patch.object(inspection, "verify_mapping", return_value=(42, FS)), \
                 patch.object(inspection, "run", side_effect=["", inspection.ExternalCopyError("mount failed")]) as run:
             with self.assertRaisesRegex(inspection.InspectionError, "inspect the mapping"):
                 inspection.mount_disk(LUKS, TARGET, FS, Path("/key"))
@@ -107,7 +182,7 @@ class MountTests(unittest.TestCase):
                             inspection.verify_mount(TARGET, 42, FS)
 
     def test_unmount_verifies_then_closes_only_on_success(self):
-        with patch.object(inspection, "verify_mapping", return_value=42) as mapper, \
+        with patch.object(inspection, "verify_mapping", return_value=(42, FS)) as mapper, \
                 patch.object(inspection, "verify_mount") as mount, \
                 patch.object(inspection, "_unmounted_empty"), patch.object(inspection, "run") as run:
             inspection.unmount_disk(LUKS, TARGET, FS)
@@ -115,7 +190,7 @@ class MountTests(unittest.TestCase):
             mount.assert_called_once_with(TARGET, 42, FS)
             self.assertEqual(run.call_args_list[0].args[0], ["umount", str(TARGET)])
             self.assertEqual(run.call_args_list[1].args[0], ["cryptsetup", "close", "duplicati-inspect-" + LUKS])
-        with patch.object(inspection, "verify_mapping", return_value=42), \
+        with patch.object(inspection, "verify_mapping", return_value=(42, FS)), \
                 patch.object(inspection, "verify_mount"), \
                 patch.object(inspection, "run", side_effect=inspection.ExternalCopyError("busy")) as run:
             with self.assertRaisesRegex(inspection.InspectionError, "inspect mount"):
@@ -130,20 +205,43 @@ class MountTests(unittest.TestCase):
         def fake_stat(path):
             return mapped if path == mapper else backing
 
-        for outputs, valid in (([LUKS, "1", FS], True), ([FS], False),
-                               ([LUKS, "0"], False), ([LUKS, "1", LUKS], False)):
+        for outputs, valid in (([LUKS, "1", FS, "btrfs"], True), ([FS], False),
+                               ([LUKS, "0"], False), ([LUKS, "1", LUKS], False),
+                               ([LUKS, "1", FS, "ext4"], False)):
             with self.subTest(outputs=outputs), \
                     patch.object(Path, "stat", autospec=True, side_effect=fake_stat), \
                     patch.object(Path, "iterdir", return_value=iter([Path("/sys/slaves/sdz")])), \
                     patch.object(inspection, "run", side_effect=outputs):
                 if valid:
-                    self.assertEqual(inspection.verify_mapping(mapper, LUKS, FS), mapped.st_rdev)
+                    self.assertEqual(inspection.verify_mapping(mapper, LUKS, FS), (mapped.st_rdev, FS))
                 else:
                     with self.assertRaises(inspection.InspectionError):
                         inspection.verify_mapping(mapper, LUKS, FS)
 
 
 class CliTests(unittest.TestCase):
+    def test_missing_config_rescue_uses_interactive_uuid_but_other_errors_do_not(self):
+        argv = ["tool", "mount", LUKS, str(TARGET), "--rescue-passphrase"]
+        with patch.object(inspection.os, "geteuid", return_value=0), \
+                patch.object(sys, "argv", argv), \
+                patch.object(inspection.os, "lstat", side_effect=FileNotFoundError), \
+                patch.object(inspection, "mount_disk") as mount:
+            self.assertEqual(inspection.main(), 0)
+            mount.assert_called_once_with(LUKS, TARGET, None, None)
+        with patch.object(inspection.os, "geteuid", return_value=0), \
+                patch.object(sys, "argv", argv), \
+                patch.object(inspection.os, "lstat", side_effect=PermissionError("denied")), \
+                patch.object(inspection, "mount_disk") as mount:
+            self.assertEqual(inspection.main(), 1)
+            mount.assert_not_called()
+        with patch.object(inspection.os, "geteuid", return_value=0), \
+                patch.object(sys, "argv", argv), \
+                patch.object(inspection.os, "lstat", return_value=object()), \
+                patch.object(inspection, "enrollment", side_effect=inspection.InspectionError("invalid config")), \
+                patch.object(inspection, "mount_disk") as mount:
+            self.assertEqual(inspection.main(), 1)
+            mount.assert_not_called()
+
     def test_help_and_recovery_requires_explicit_passphrase(self):
         result = subprocess.run([sys.executable, str(TOOLS / "inspect_rotation_disk.py"), "--help"],
                                 capture_output=True, text=True, check=False)

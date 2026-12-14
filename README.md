@@ -187,9 +187,26 @@ sudo -A rmdir /mnt/duplicati-inspect
 By default the helper uses `/etc/duplicati-backup-rotation/rotation.json`;
 use `--config` if it is elsewhere. To use the recovery passphrase instead,
 add `--rescue-passphrase` to `mount`. Without the configuration, also supply
-`--filesystem-uuid EXPECTED-BTRFS-UUID` to both `mount` and `unmount`; obtain
-that UUID independently from protected recovery records. The passphrase is
-entered directly into cryptsetup, not passed on the command line.
+the option when mounting: after unlocking, the helper displays the detected
+Btrfs UUID and asks for confirmation. Without configuration it asks again
+before unmounting. Only `y` or `yes` accepts; other answers abort. A declined
+mount confirmation closes the verified, unmounted mapping; a declined unmount
+leaves the mount in place.
+
+The displayed UUID comes from the disk itself: accepting it does **not** prove
+the disk is the intended one. Check its serial and, where possible, compare
+the UUID with separately protected recovery records. You can instead provide
+`--filesystem-uuid EXPECTED-BTRFS-UUID` to both `mount` and `unmount`. The
+passphrase is entered directly into cryptsetup, not passed on the command line.
+A missing configuration permits interactive recovery; an invalid, unsafe or
+unreadable configuration remains an error.
+
+For example, without the configuration:
+
+```sh
+sudo -A python3 tools/inspect_rotation_disk.py mount LUKS-UUID /mnt/duplicati-inspect --rescue-passphrase
+sudo -A python3 tools/inspect_rotation_disk.py unmount LUKS-UUID /mnt/duplicati-inspect
+```
 
 Stop on errors and inspect the mount and mapping before retrying or removing
 the disk. The helper deliberately leaves ambiguous mappings for

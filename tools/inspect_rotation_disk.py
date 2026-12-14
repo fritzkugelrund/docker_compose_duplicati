@@ -79,11 +79,28 @@ def verify_mapping(mapper, disk_uuid, filesystem_uuid):
         if run(["blockdev", "--getro", str(mapper)]).strip() != "1":
             raise InspectionError("Inspection mapping is not read-only")
         filesystem = run(["blkid", "--probe", "--output", "value", "--match-tag", "UUID", str(mapper)]).strip()
-        if filesystem != filesystem_uuid:
+        canonical_uuid(filesystem, "probed filesystem")
+        if filesystem_uuid is not None and filesystem != filesystem_uuid:
             raise InspectionError("Inspection mapping has the wrong filesystem UUID")
-        return info.st_rdev
+        filesystem_type = run(["blkid", "--probe", "--output", "value", "--match-tag", "TYPE", str(mapper)]).strip()
+        if filesystem_type != "btrfs":
+            raise InspectionError("Inspection mapping does not contain Btrfs")
+        return info.st_rdev, filesystem
     except OSError as exc:
         raise InspectionError(f"Cannot inspect mapping: {exc}") from exc
+
+
+def confirm_filesystem(filesystem_uuid):
+    if not sys.stdin.isatty():
+        raise InspectionError("An interactive terminal is required to confirm the filesystem UUID")
+    print(f"Discovered Btrfs filesystem UUID: {filesystem_uuid}")
+    print("WARNING: this UUID was read from the disk; it does not independently verify its identity.")
+    try:
+        answer = input("Is this the expected filesystem UUID? [y/N]: ")
+    except EOFError as exc:
+        raise InspectionError("Filesystem UUID confirmation declined") from exc
+    if answer.strip().lower() not in ("y", "yes"):
+        raise InspectionError("Filesystem UUID confirmation declined")
 
 
 def verify_mount(target, mapper_device, filesystem_uuid):
@@ -131,23 +148,42 @@ def mount_disk(disk_uuid, target, filesystem_uuid, key):
                 raise InspectionError(f"cryptsetup failed with status {result.returncode}")
         else:
             run(args)
-        device = verify_mapping(mapper, disk_uuid, filesystem_uuid)
+        device, observed = verify_mapping(mapper, disk_uuid, filesystem_uuid)
+        if filesystem_uuid is None:
+            try:
+                confirm_filesystem(observed)
+            except (InspectionError, KeyboardInterrupt) as exc:
+                _unmounted_empty(target)
+                verify_mapping(mapper, disk_uuid, observed)
+                run(["cryptsetup", "close", name])
+                raise InspectionError(f"{exc}; inspection mapping closed") from exc
+            _unmounted_empty(target)
+            current_device, _ = verify_mapping(mapper, disk_uuid, observed)
+            if current_device != device:
+                raise InspectionError("Inspection mapping changed during confirmation")
+        filesystem_uuid = observed
         run(["mount", "-t", "btrfs", "-o", "ro,rescue=nologreplay,subvolid=5,nosuid,nodev",
              str(mapper), str(target)])
         verify_mount(target, device, filesystem_uuid)
-    except (ExternalCopyError, InspectionError, OSError, KeyboardInterrupt) as exc:
+    except (ExternalCopyError, InspectionError, RotationDiskError, OSError, KeyboardInterrupt) as exc:
         raise InspectionError(f"{exc}; inspect the mapping and mount before retrying or cleanup") from exc
     print(f"Mounted read-only at {target}; inspect {target / 'current'}")
 
 
 def unmount_disk(disk_uuid, target, filesystem_uuid):
     name, mapper = mapping(disk_uuid)
-    device = verify_mapping(mapper, disk_uuid, filesystem_uuid)
-    verify_mount(target, device, filesystem_uuid)
+    device, observed = verify_mapping(mapper, disk_uuid, filesystem_uuid)
+    verify_mount(target, device, observed)
+    if filesystem_uuid is None:
+        confirm_filesystem(observed)
+        current_device, _ = verify_mapping(mapper, disk_uuid, observed)
+        if current_device != device:
+            raise InspectionError("Inspection mapping changed during confirmation")
+        verify_mount(target, device, observed)
     try:
         run(["umount", str(target)])
         _unmounted_empty(target)
-        verify_mapping(mapper, disk_uuid, filesystem_uuid)
+        verify_mapping(mapper, disk_uuid, observed)
         run(["cryptsetup", "close", name])
     except (ExternalCopyError, InspectionError, RotationDiskError, KeyboardInterrupt) as exc:
         raise InspectionError(f"{exc}; inspect mount and mapping before continuing") from exc
@@ -157,8 +193,9 @@ def unmount_disk(disk_uuid, target, filesystem_uuid):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Stop rotation and other disk users during inspection. Use the enrolled configuration "
-        "by default. Without it, use --rescue-passphrase and --filesystem-uuid on mount, "
-        "and the same --filesystem-uuid on unmount. Mount points must already exist and be empty."
+        "by default. Without it, use --rescue-passphrase on mount and confirm the discovered "
+        "filesystem UUID interactively, or supply --filesystem-uuid for mount and unmount. "
+        "Mount points must already exist and be empty."
     ))
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="list block devices, serials, filesystems, UUIDs and mounts")
@@ -184,7 +221,16 @@ def main():
                 raise InspectionError("--filesystem-uuid without configuration requires --rescue-passphrase")
             key = None
         else:
-            filesystem, key = enrollment(args.config, args.disk_uuid)
+            try:
+                os.lstat(args.config)
+            except FileNotFoundError:
+                if args.command == "mount" and not args.rescue_passphrase:
+                    raise InspectionError("Rotation configuration is missing; use --rescue-passphrase")
+                print("WARNING: rotation configuration missing; filesystem UUID requires confirmation.",
+                      file=sys.stderr)
+                filesystem, key = None, None
+            else:
+                filesystem, key = enrollment(args.config, args.disk_uuid)
         if args.command == "mount":
             mount_disk(args.disk_uuid, args.target, filesystem, None if args.rescue_passphrase else key)
         else:
