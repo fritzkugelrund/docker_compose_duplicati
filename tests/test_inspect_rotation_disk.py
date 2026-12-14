@@ -273,9 +273,9 @@ class CliTests(unittest.TestCase):
 
     def test_list_uses_lsblk_without_requiring_root(self):
         with patch.object(sys, "argv", ["tool", "list"]), \
-                patch.object(inspection, "run", return_value="devices\n") as run:
+                patch.object(inspection, "list_devices", return_value="devices\n") as run:
             self.assertEqual(inspection.main(), 0)
-            run.assert_called_once_with(["lsblk", "-o", "NAME,SERIAL,FSTYPE,UUID,MOUNTPOINTS"])
+            run.assert_called_once_with()
 
 
 class RestoreTests(unittest.TestCase):

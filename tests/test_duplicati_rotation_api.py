@@ -278,7 +278,7 @@ class RotationHTTPSIntegrationTests(unittest.TestCase):
     def test_uncertain_refresh_is_not_retried_and_can_be_reenrolled(self):
         self.login()
         self.handler.invalid_refresh = True
-        with self.assertRaisesRegex(api.RotationAPIError, "interactive login"):
+        with self.assertRaisesRegex(api.RotationAPIError, r"browser login is separate.*login --replace"):
             self.client.status()
         self.assertEqual(self.handler.refreshes, 1)
         self.assertTrue(Path(str(self.path) + ".pending").exists())

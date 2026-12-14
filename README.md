@@ -64,24 +64,35 @@ and disabled.
    Duplicati is idle, then explicitly run against disposable media:
 
    ```sh
+   python3 tools/rotation_manual.py list
    sudo -A python3 tools/rotation_manual.py status \
      --config /etc/duplicati-backup/rotation.json
    sudo -A python3 tools/rotation_manual.py run \
      --config /etc/duplicati-backup/rotation.json \
-     --disk ENROLLED-LUKS-UUID --disposable
+     --disk ENROLLED-LUKS-UUID --disposable --confirm-root-mirror
    ```
 
 For a container binding the source subvolume itself, set
-`source.repository` to `/` (the root of `source.source_parent`, not the Btrfs
-top-level filesystem). Set the source container, project and `data_path` to
-the actual deployment. A root-source run additionally requires
-`--confirm-root-mirror` every time. The disk is a mirror: rsync uses
-`--delete` and can remove the previous external layout when switching sources.
-Keep an independent copy and verify the source and destination first. The
-temporary snapshot's own entry is excluded; other nested mounts, subvolumes
-and snapshot stubs are rejected. The current Compose and runner expect this
-host source at `/backup-repositories` inside the container; job destinations
-must use that container path.
+`source.repository` to `*` (the root of `source.source_parent`, not the Btrfs
+top-level filesystem). **Upgrade:** `/` is no longer accepted; change existing
+root-source configurations to `*` when updating the runner. `*` includes
+root-level files and mirrors the entire root with rsync `--delete`, which can
+remove the previous external layout.
+
+To select top-level directories instead, use a Python full-match expression
+prefixed with `regex:`, for example `regex:.*vps` or `regex:.*host.*vps`.
+Root-level files and unmatched destination entries are preserved. Each
+selected directory is mirrored separately with `--delete` inside it; if no
+source directory matches, the run fails without changing the external copy.
+Hard links spanning separate selected top-level directories are not preserved
+across the separate rsync invocations. An ordinary single directory name
+remains literal. Both `*` and `regex:`
+require `--confirm-root-mirror` on every run. Keep an independent copy and
+verify source and destination first. Set the source container, project and
+`data_path` to the actual deployment. The temporary snapshot's own entry is
+excluded; other nested mounts, subvolumes and snapshot stubs are rejected.
+The source root must be bound at `/backup-repositories` in Duplicati for
+`*` and `regex:`. See the [selection design](doc/design/rotation-selection-and-cli.md).
 
 The runner reports progress to stderr and exits successfully only after the
 snapshot is cleaned up and the external disk is unmounted and locked.
@@ -945,6 +956,18 @@ the error and re-run the login command with `--replace` for that same origin;
 do not manually delete the `.pending` or `.lock` files. Refresh credentials
 can also expire after inactivity or be revoked; they require re-login.
 Login does not restart Duplicati, but creates a server-side token family.
+Logging into the browser UI does not refresh these separate client credentials.
+For example, to replace the configured credentials on `host-node1`:
+
+```sh
+sudo -A python3 tools/duplicati_rotation_api.py login --replace \
+  --url https://backup.int.harzweg.lan:8200 --connect-ip 172.30.255.13 \
+  --ca-file /etc/duplicati-backup/ca/duplicati-ca.pem \
+  --credentials /var/lib/duplicati-backup/api/api-credentials.json
+```
+
+Supply the Duplicati UI password directly at the prompt; do not share it.
+Only a successful client login replaces the token and clears the pending marker.
 
 ## Before starting or updating
 

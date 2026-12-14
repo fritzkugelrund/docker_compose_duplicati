@@ -4,7 +4,7 @@
   "state_directory": "/var/lib/duplicati-backup/rotation",
   "source": {
     "source_parent": "/data/backup-storage/internal",
-    "repository": "/",
+    "repository": "*",
     "source_filesystem_uuid": "9604b754-b0da-40b7-99b2-8037bb0da367",
     "source_fsroot": "/internal-backup",
     "source_subvolume_uuid": "16cc9551-3422-7840-a4f2-371d59bfd3c1",

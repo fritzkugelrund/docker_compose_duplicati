@@ -14,7 +14,7 @@ import tempfile
 import uuid
 
 import duplicati_guard as guard
-from rotation_disk import RotationDiskError, _private_file, _unmounted_empty, find_enrolled_disk
+from rotation_disk import RotationDiskError, _private_file, _unmounted_empty, find_enrolled_disk, list_devices
 from rotation_external import ExternalCopyError, run
 from rotation_journal import JournalError, RotationJournal
 from rotation_disk_journal import SUBVOLUME as JOURNAL_SUBVOLUME, read_record
@@ -471,7 +471,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "list":
-            print(run(["lsblk", "-o", "NAME,SERIAL,FSTYPE,UUID,MOUNTPOINTS"]), end="")
+            print(list_devices(), end="")
             return 0
         if os.geteuid() != 0:
             raise InspectionError("Run mount, unmount and restore as root")

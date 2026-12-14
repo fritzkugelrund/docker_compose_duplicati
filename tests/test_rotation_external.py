@@ -278,6 +278,59 @@ class ExternalCopyTests(unittest.TestCase):
             self.assertFalse((target / temporary).exists())
             self.assertFalse((target / "old").exists())
 
+    def test_selected_directories_mirror_contents_but_preserve_other_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "source", root / external.CURRENT
+            source.mkdir()
+            target.mkdir()
+            for name in ("host-vps", "another-vps", "unselected"):
+                (source / name).mkdir()
+                (source / name / "new").write_text(name)
+            (target / "host-vps").mkdir()
+            (target / "host-vps" / "old").write_text("stale")
+            (target / "unselected").mkdir()
+            (target / "unselected" / "old").write_text("keep")
+            (target / "root-file").write_text("keep")
+            disk = external.BtrfsExternal(root, "/dev/mapper/not-used", FILESYSTEM)
+            with patch.object(disk, "inspect", return_value=external.Subvolume(CURRENT, None, False)):
+                disk.copy_selected(source, CURRENT, ["host-vps", "another-vps"])
+            self.assertEqual((target / "host-vps" / "new").read_text(), "host-vps")
+            self.assertFalse((target / "host-vps" / "old").exists())
+            self.assertEqual((target / "another-vps" / "new").read_text(), "another-vps")
+            self.assertEqual((target / "unselected" / "old").read_text(), "keep")
+            self.assertEqual((target / "root-file").read_text(), "keep")
+
+    def test_selected_copy_refuses_symlink_destination_before_modifying_any_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "source", root / external.CURRENT
+            source.mkdir()
+            target.mkdir()
+            (source / "first").mkdir()
+            (source / "first" / "file").write_text("new")
+            (source / "second").mkdir()
+            (target / "second").symlink_to(root)
+            disk = external.BtrfsExternal(root, "/dev/mapper/not-used", FILESYSTEM)
+            with patch.object(disk, "inspect", return_value=external.Subvolume(CURRENT, None, False)):
+                with self.assertRaisesRegex(external.ExternalCopyError, "not a directory"):
+                    disk.copy_selected(source, CURRENT, ["first", "second"])
+            self.assertFalse((target / "first").exists())
+
+    def test_selected_copy_failure_rolls_back_whole_batch(self):
+        copy, state, disk, _ = self.make_copy()
+        def partial_failure(_, expected, selected):
+            self.assertEqual(selected, ["first", "second"])
+            info, _ = disk.items[external.CURRENT]
+            self.assertEqual(info.uuid, expected)
+            disk.items[external.CURRENT] = (info, "partial")
+            raise external.ExternalCopyError("selected copy failed")
+        disk.copy_selected = partial_failure
+        with self.assertRaisesRegex(external.ExternalCopyError, "selected copy failed"):
+            copy.copy(DISK, FILESYSTEM, CURRENT, "/verified/source", selected=["first", "second"])
+        self.assertEqual(disk.items[external.CURRENT][1], "old")
+        self.assertIsNone(state.status()["transaction"])
+
     def test_mount_verification_rejects_wrong_identity_and_nested_mounts(self):
         mount = Path("/verified/mount")
         disk = external.BtrfsExternal(mount, "/dev/mapper/test", FILESYSTEM)

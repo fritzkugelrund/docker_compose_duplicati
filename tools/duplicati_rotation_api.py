@@ -23,6 +23,8 @@ from urllib import error, parse, request
 ROOT_UID = 0
 MAX_RESPONSE = 1024 * 1024
 MAX_CREDENTIALS = 65536
+LOGIN_REQUIRED = ("interactive login with the rotation API client is required "
+                  "(browser login is separate); run duplicati_rotation_api.py login --replace")
 
 
 class RotationAPIError(Exception):
@@ -303,15 +305,15 @@ class DuplicatiAPI:
     def _access_token(self):
         with self.store.locked() as directory:
             if self.store.pending(directory):
-                raise RotationAPIError("Refresh state is uncertain; interactive login is required")
+                raise RotationAPIError(f"Refresh state is uncertain; {LOGIN_REQUIRED}")
             data = self.store.read(directory)
             if data.get("origin") != self.base_url:
                 raise RotationAPIError("Credential origin does not match the Duplicati API URL")
             if data.get("status") != "ready":
-                raise RotationAPIError("Refresh state is uncertain; interactive login is required")
+                raise RotationAPIError(f"Refresh state is uncertain; {LOGIN_REQUIRED}")
             refresh, nonce = data.get("refresh_token"), data.get("nonce")
             if not _valid_token(refresh) or "nonce" not in data or not _valid_nonce(nonce):
-                raise RotationAPIError("Invalid stored refresh credentials; interactive login is required")
+                raise RotationAPIError(f"Invalid stored refresh credentials; {LOGIN_REQUIRED}")
             self.store.mark_pending(directory)
             self.store.write(directory, {"status": "pending", "origin": self.base_url})
             try:
@@ -325,7 +327,7 @@ class DuplicatiAPI:
                 })
                 self.store.clear_pending(directory)
             except RotationAPIError as exc:
-                raise RotationAPIError(f"Refresh failed: {exc}; interactive login is required") from exc
+                raise RotationAPIError(f"Refresh failed: {exc}; {LOGIN_REQUIRED}") from exc
             return access
 
     def _request(self, method, endpoint):

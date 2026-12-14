@@ -175,6 +175,38 @@ class BtrfsExternal:
             args += ["--filter", f"-s /{exclude}"]
         run(args + ["--", str(path) + "/", str(self._path(CURRENT)) + "/"])
 
+    def copy_selected(self, source, expected, selected):
+        source = Path(source)
+        if (not source.is_absolute() or source.is_symlink() or not source.is_dir()
+                or not selected or len(set(selected)) != len(selected)):
+            raise ExternalCopyError("Invalid selected source directories")
+        target = self._path(CURRENT)
+        current = self.inspect(CURRENT)
+        if current is None or current.uuid != expected or current.readonly:
+            raise ExternalCopyError("External current subvolume changed")
+        for name in selected:
+            if not isinstance(name, str) or name in ("", ".", "..") or "/" in name:
+                raise ExternalCopyError("Invalid selected directory name")
+            source_entry, target_entry = source / name, target / name
+            try:
+                if not stat.S_ISDIR(source_entry.lstat().st_mode):
+                    raise ExternalCopyError(f"Selected source is not a directory: {source_entry}")
+                try:
+                    metadata = target_entry.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    if not stat.S_ISDIR(metadata.st_mode):
+                        raise ExternalCopyError(f"Selected destination is not a directory: {target_entry}")
+            except OSError as exc:
+                raise ExternalCopyError(f"Cannot inspect selected directory: {exc}") from exc
+        for name in selected:
+            current = self.inspect(CURRENT)
+            if current is None or current.uuid != expected or current.readonly:
+                raise ExternalCopyError("External current subvolume changed")
+            run(["rsync", "--archive", "--hard-links", "--acls", "--xattrs", "--numeric-ids",
+                 "--delete", "--one-file-system", "--", str(source / name) + "/", str(target / name) + "/"])
+
 
 def _match(value, expected, description, *, parent=None, readonly=None):
     if (value is None or value.uuid != expected
@@ -198,7 +230,7 @@ class ExternalCopy:
     def _layout(self):
         return {name: self.disk.inspect(name) for name in NAMES}
 
-    def copy(self, disk_uuid, filesystem_uuid, enrolled_uuid, source, *, exclude=None):
+    def copy(self, disk_uuid, filesystem_uuid, enrolled_uuid, source, *, exclude=None, selected=None):
         if filesystem_uuid != self.disk.filesystem_uuid:
             raise ExternalCopyError("External filesystem does not match the enrolled filesystem")
         if self.journal.status()["transaction"] is not None:
@@ -220,7 +252,9 @@ class ExternalCopy:
                 raise ExternalCopyError("Rollback snapshot was not created")
             self.journal.snapshot_created(previous.uuid, previous.parent, previous.readonly)
             self.journal.start_copy()
-            if exclude is None:
+            if selected is not None:
+                self.disk.copy_selected(source, current.uuid, selected)
+            elif exclude is None:
                 self.disk.copy(source, current.uuid)
             else:
                 self.disk.copy(source, current.uuid, exclude=exclude)

@@ -59,13 +59,14 @@ implemented. See the [plan](../plans/external-disk-rotation.md) for validation.
 
 ## Safety constraints
 
-The [root-source plan](../plans/configurable-guard-and-root-source.md) also
-supports selecting `/` as the root of the configured source subvolume. The
+The [root-source plan](../plans/configurable-guard-and-root-source.md), as
+updated by the [selection design](rotation-selection-and-cli.md), supports
+selecting `*` or `regex:` from the root of the configured source subvolume. The
 temporary snapshot is created inside that subvolume, so only its exact
 generated name is excluded from a root-source copy. Existing nested mounts,
 subvolumes and snapshot stubs remain forbidden. Every root-source manual run
-requires explicit confirmation: rsync's deletion can replace a disk's
-previously copied layout.
+requires explicit confirmation: rsync can delete previously copied content.
+Regex selection preserves unselected top-level destination entries.
 
 Serialize the scheduler, exchange requests, rollback and status transitions.
 Keep durable state and secrets on protected host storage, not on the

@@ -25,6 +25,24 @@ class RotationSourceError(Exception):
 LOG = logging.getLogger(__name__)
 
 
+def is_root_source(repository):
+    return repository == "*" or repository.startswith("regex:")
+
+
+def select_directories(snapshot, expression, excluded):
+    try:
+        pattern = re.compile(expression)
+        with os.scandir(snapshot) as entries:
+            selected = sorted(entry.name for entry in entries
+                              if entry.name != excluded and pattern.fullmatch(entry.name)
+                              and entry.is_dir(follow_symlinks=False))
+    except (OSError, re.error) as exc:
+        raise RotationSourceError(f"Cannot select source directories: {exc}") from exc
+    if not selected:
+        raise RotationSourceError("Repository regex matched no source directories")
+    return selected
+
+
 def _mount(path, expected_uuid, fsroot, *, exact=False):
     args = ["findmnt", "--json"]
     if exact:
@@ -173,16 +191,19 @@ class SourceSnapshot:
         self.config = config
         self.api = api
         self.parent = Path(config["source_parent"])
-        self.root_source = config["repository"] == "/"
+        self.root_source = is_root_source(config["repository"])
         self.repository = self.parent if self.root_source else self.parent / config["repository"]
         self.container = DuplicatiContainer(config, self.repository)
         self.marker = CredentialStore(Path(state_directory) / "source-operation.json")
 
     def verify_storage(self):
-        if (not self.parent.is_absolute() or self.parent.resolve(strict=True) != self.parent
-                or self.repository.resolve(strict=True) != self.repository
-                or Path(self.config["data_path"]).resolve(strict=True) != Path(self.config["data_path"])):
-            raise RotationSourceError("Source paths must exist without symlinks")
+        try:
+            if (not self.parent.is_absolute() or self.parent.resolve(strict=True) != self.parent
+                    or self.repository.resolve(strict=True) != self.repository
+                    or Path(self.config["data_path"]).resolve(strict=True) != Path(self.config["data_path"])):
+                raise RotationSourceError("Source paths must exist without symlinks")
+        except OSError as exc:
+            raise RotationSourceError(f"Cannot inspect source storage: {exc}") from exc
         _mount(self.parent, self.config["source_filesystem_uuid"], self.config["source_fsroot"], exact=True)
         source_uuid, _, readonly = _subvolume(self.parent)
         if source_uuid != self.config["source_subvolume_uuid"] or readonly:

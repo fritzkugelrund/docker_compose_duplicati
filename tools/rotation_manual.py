@@ -2,22 +2,23 @@
 """Manually test Duplicati rotation on an enrolled disposable disk."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import json
 import logging
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import uuid
 
 from duplicati_rotation_api import DuplicatiAPI, RotationAPIError
-from rotation_disk import RotationDiskError, _private_file, mounted_disk
+from rotation_disk import RotationDiskError, _private_file, list_devices, mounted_disk
 from rotation_external import CURRENT, DIRTY, PREVIOUS, REPLACEMENT, ExternalCopy, ExternalCopyError
 from rotation_journal import JournalError, RotationJournal
 from rotation_disk_journal import DiskJournal, DiskJournalError, TrackedJournal
-from rotation_source import RotationSourceError, SourceSnapshot
+from rotation_source import RotationSourceError, SourceSnapshot, is_root_source, select_directories
 
 
 class ManualRotationError(Exception):
@@ -69,9 +70,20 @@ def load_config(path):
         for field in ("source_fsroot", "data_fsroot"):
             _path(source[field], field)
         repository = source["repository"]
-        if (not isinstance(repository, str) or repository in ("", ".", "..")
-                or (repository != "/" and "/" in repository) or "\x00" in repository):
-            raise ManualRotationError("repository must be / or a single directory name")
+        if not isinstance(repository, str) or repository in ("", ".", "..") or "\x00" in repository:
+            raise ManualRotationError("repository must be *, regex:PATTERN, or a single directory name")
+        if repository == "/":
+            raise ManualRotationError("repository / is no longer supported; use * with --confirm-root-mirror")
+        if repository.startswith("regex:"):
+            pattern = repository[len("regex:"):]
+            if not pattern:
+                raise ManualRotationError("repository regex must not be empty")
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ManualRotationError(f"Invalid repository regex: {exc}") from exc
+        elif repository != "*" and "/" in repository:
+            raise ManualRotationError("repository must be *, regex:PATTERN, or a single directory name")
         for field in ("container", "project"):
             if not isinstance(source[field], str) or not source[field] or "\x00" in source[field]:
                 raise ManualRotationError(f"Invalid {field}")
@@ -103,33 +115,30 @@ def load_config(path):
 @contextmanager
 def operation_lock(directory):
     path = Path(directory)
-    try:
-        if path.resolve(strict=True) != path:
-            raise ManualRotationError("State directory must not contain symlinks")
-        for parent in (path, *path.parents):
-            metadata = parent.stat()
-            if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0
-                    or stat.S_IMODE(metadata.st_mode) & (0o077 if parent == path else 0o022)):
-                raise ManualRotationError(f"Untrusted state directory or parent: {parent}")
-        directory_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    with ExitStack() as cleanup:
         try:
+            if path.resolve(strict=True) != path:
+                raise ManualRotationError("State directory must not contain symlinks")
+            for parent in (path, *path.parents):
+                metadata = parent.stat()
+                if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0
+                        or stat.S_IMODE(metadata.st_mode) & (0o077 if parent == path else 0o022)):
+                    raise ManualRotationError(f"Untrusted state directory or parent: {parent}")
+            directory_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            cleanup.callback(os.close, directory_fd)
             fd = os.open("operation.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
+            cleanup.callback(os.close, fd)
+            metadata = os.fstat(fd)
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+                    or stat.S_IMODE(metadata.st_mode) & 0o077 or metadata.st_nlink != 1):
+                raise ManualRotationError("Invalid operation lock")
             try:
-                metadata = os.fstat(fd)
-                if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
-                        or stat.S_IMODE(metadata.st_mode) & 0o077 or metadata.st_nlink != 1):
-                    raise ManualRotationError("Invalid operation lock")
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError as exc:
-                    raise ManualRotationError("Another rotation operation is running") from exc
-                yield
-            finally:
-                os.close(fd)
-        finally:
-            os.close(directory_fd)
-    except OSError as exc:
-        raise ManualRotationError(f"Rotation operation lock failed: {exc}") from exc
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ManualRotationError("Another rotation operation is running") from exc
+        except OSError as exc:
+            raise ManualRotationError(f"Rotation operation lock failed: {exc}") from exc
+        yield
 
 
 def _disk(config, selected):
@@ -177,7 +186,7 @@ def execute(config, command, selected=None, confirm_root_mirror=False):
             return
         record = _disk(config, selected)
         if command == "run":
-            if config["source"]["repository"] == "/" and not confirm_root_mirror:
+            if is_root_source(config["source"]["repository"]) and not confirm_root_mirror:
                 raise ManualRotationError("Root-source mirror requires --confirm-root-mirror")
             if "journal_subvolume_uuid" not in record:
                 raise ManualRotationError("Disk has no enrolled journal subvolume; use a newly prepared disk")
@@ -218,7 +227,12 @@ def execute(config, command, selected=None, confirm_root_mirror=False):
             source = SourceSnapshot(config["source"], api, state_path)
             with source.capture() as repository:
                 logging.info("Copying the source snapshot to the external disk")
-                excluded = repository.name if config["source"]["repository"] == "/" else None
+                selector = config["source"]["repository"]
+                excluded = repository.name if is_root_source(selector) else None
+                matched_directories = (select_directories(repository, selector[len("regex:"):], excluded)
+                                       if selector.startswith("regex:") else None)
+                if matched_directories is not None:
+                    logging.info("Selected source directories: %s", ", ".join(repr(name) for name in matched_directories))
                 current = disk.inspect(CURRENT)
                 if current is None or current.readonly:
                     raise ManualRotationError("External current subvolume is missing or read-only")
@@ -226,8 +240,12 @@ def execute(config, command, selected=None, confirm_root_mirror=False):
                 tracked = TrackedJournal(journal, disk_journal, disk_state)
                 copy = ExternalCopy(tracked, disk)
                 try:
-                    copy.copy(selected, record["filesystem_uuid"], record["subvolume_uuid"], repository,
-                              exclude=excluded)
+                    if selector.startswith("regex:"):
+                        copy.copy(selected, record["filesystem_uuid"], record["subvolume_uuid"],
+                                  repository, selected=matched_directories)
+                    else:
+                        copy.copy(selected, record["filesystem_uuid"], record["subvolume_uuid"],
+                                  repository, exclude=excluded)
                 except (ExternalCopyError, JournalError) as exc:
                     try:
                         failure_state = journal.status()
@@ -245,14 +263,28 @@ def execute(config, command, selected=None, confirm_root_mirror=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("init", "status", "run", "recover-external"))
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("command", choices=("list", "init", "status", "run", "recover-external"),
+                        help="list devices, initialize or inspect state, run a copy, or recover an external copy")
+    parser.add_argument("--config", type=Path, help="rotation configuration (required except for list)")
     parser.add_argument("--disk", help="enrolled LUKS UUID (required for run and recover-external)")
     parser.add_argument("--disposable", action="store_true",
                         help="confirm run uses disposable media and temporarily stops Duplicati")
     parser.add_argument("--confirm-root-mirror", action="store_true",
-                        help="confirm root-source rsync may delete the previous external layout")
+                        help="confirm root-source rsync may delete files from the external disk")
+    if len(sys.argv) == 1:
+        parser.print_help(sys.stderr)
+        parser.exit(2)
     args = parser.parse_args()
+    if args.command == "list":
+        if args.config is not None or args.disk is not None or args.disposable or args.confirm_root_mirror:
+            parser.error("list does not accept rotation options")
+        try:
+            print(list_devices(), end="")
+        except ExternalCopyError as exc:
+            parser.exit(1, f"ERROR: {exc}\n")
+        return
+    if args.config is None:
+        parser.error("--config is required except for list")
     if (args.command in ("run", "recover-external")) != (args.disk is not None):
         parser.error("--disk is required for run and recover-external only")
     if args.disposable != (args.command == "run"):

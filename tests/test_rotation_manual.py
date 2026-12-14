@@ -198,7 +198,7 @@ class RotationSourceTests(unittest.TestCase):
         self.assertFalse((self.state / "source-operation.json").exists())
 
     def test_root_source_snapshots_and_copies_subvolume_root(self):
-        self.source.config["repository"] = "/"
+        self.source.config["repository"] = "*"
         self.source.root_source = True
         self.source.repository = self.parent
         with self.mocked_commands(), patch.object(source_module, "_reject_nested") as reject:
@@ -207,6 +207,19 @@ class RotationSourceTests(unittest.TestCase):
                 self.assertTrue(repository.name.startswith(".rotation-source-"))
         reject.assert_any_call(self.parent, root_subvolume=True)
         reject.assert_any_call(repository, root_subvolume=True, snapshot_stub=repository.name)
+
+    def test_regex_selects_only_matching_top_level_directories(self):
+        (self.parent / "hosteurope-vps").mkdir()
+        (self.parent / "myhost-vps").mkdir()
+        (self.parent / "host-vps-file").write_text("not a directory")
+        (self.parent / "linked-vps").symlink_to(self.parent / "hosteurope-vps")
+        (self.parent / ".rotation-source-test-vps").mkdir()
+        selected = source_module.select_directories(self.parent, ".*vps", ".rotation-source-test-vps")
+        self.assertEqual(selected, ["hosteurope-vps", "myhost-vps"])
+        self.assertEqual(source_module.select_directories(self.parent, ".*host.*vps", None),
+                         ["hosteurope-vps", "myhost-vps"])
+        with self.assertRaisesRegex(source_module.RotationSourceError, "matched no"):
+            source_module.select_directories(self.parent, "missing.*", None)
 
     def test_snapshot_failure_restarts_container_and_clears_marker(self):
         self.failure = ("btrfs", "subvolume", "snapshot")
@@ -360,14 +373,30 @@ class RotationManualTests(unittest.TestCase):
                 with self.assertRaisesRegex(manual.ManualRotationError, "Duplicate"):
                     manual.load_config(path)
 
+    def test_repository_selectors_are_validated_without_reinterpreting_literal_names(self):
+        example = self.example()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for value, accepted in (("*", True), ("regex:.*vps", True), ("host[1]", True),
+                                    ("/", False), ("regex:", False), ("regex:[", False),
+                                    ("nested/path", False)):
+                with self.subTest(value=value), patch.object(manual, "_private_file"):
+                    example["source"]["repository"] = value
+                    path.write_text(json.dumps(example))
+                    if accepted:
+                        self.assertEqual(manual.load_config(path)["source"]["repository"], value)
+                    else:
+                        with self.assertRaises(manual.ManualRotationError):
+                            manual.load_config(path)
+
     def test_root_configuration_requires_explicit_confirmation_before_mount(self):
         config = self.example()
-        config["source"]["repository"] = "/"
+        config["source"]["repository"] = "*"
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             path.write_text(json.dumps(config))
             with patch.object(manual, "_private_file"):
-                self.assertEqual(manual.load_config(path)["source"]["repository"], "/")
+                self.assertEqual(manual.load_config(path)["source"]["repository"], "*")
         state = MagicMock()
         state.status.return_value = {"transaction": None, "holds": []}
         with patch.object(manual, "operation_lock", return_value=nullcontext()), \
@@ -379,7 +408,7 @@ class RotationManualTests(unittest.TestCase):
 
     def test_confirmed_root_run_excludes_its_snapshot_from_copy(self):
         config = self.example()
-        config["source"]["repository"] = "/"
+        config["source"]["repository"] = "*"
         state = MagicMock()
         state.status.return_value = {"transaction": None, "holds": []}
         snapshot = Path("/source/.rotation-source-" + "a" * 32)
@@ -403,6 +432,43 @@ class RotationManualTests(unittest.TestCase):
             manual.execute(config, "run", LUKS, confirm_root_mirror=True)
         copier.copy.assert_called_once_with(LUKS, FILESYSTEM, SOURCE, snapshot, exclude=snapshot.name)
 
+    def test_regex_run_requires_confirmation_and_passes_selected_snapshot_directories(self):
+        config = self.example()
+        config["source"]["repository"] = "regex:.*vps"
+        state = MagicMock()
+        state.status.return_value = {"transaction": None, "holds": []}
+        disk = MagicMock()
+        disk.inspect.return_value = SimpleNamespace(uuid=SOURCE, readonly=False)
+        disk_journal = MagicMock()
+        disk_journal.read.return_value = {"current": SOURCE, "status": "never-run"}
+        copier = MagicMock()
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = Path(directory)
+            (snapshot / "hosteurope-vps").mkdir()
+            (snapshot / "unrelated").mkdir()
+            source = MagicMock()
+            source.capture.return_value = nullcontext(snapshot)
+            with patch.object(manual, "operation_lock", return_value=nullcontext()), \
+                    patch.object(manual, "RotationJournal", return_value=state), \
+                    patch.object(manual, "mounted_disk", return_value=nullcontext(disk)), \
+                    patch.object(manual, "DiskJournal", return_value=disk_journal), \
+                    patch.object(manual, "finish_disk_journal"), \
+                    patch.object(manual, "DuplicatiAPI"), \
+                    patch.object(manual, "SourceSnapshot", return_value=source), \
+                    patch.object(manual, "ExternalCopy", return_value=copier), \
+                    patch.object(manual.os.path, "lexists", return_value=False), \
+                    patch("sys.stdout", new_callable=io.StringIO):
+                with self.assertRaisesRegex(manual.ManualRotationError, "confirm-root-mirror"):
+                    manual.execute(config, "run", LUKS)
+                manual.execute(config, "run", LUKS, confirm_root_mirror=True)
+                copier.copy.assert_called_once_with(LUKS, FILESYSTEM, SOURCE, snapshot,
+                                                    selected=["hosteurope-vps"])
+                config["source"]["repository"] = "regex:missing.*"
+                disk_journal.start.reset_mock()
+                with self.assertRaisesRegex(manual.RotationSourceError, "matched no"):
+                    manual.execute(config, "run", LUKS, confirm_root_mirror=True)
+                disk_journal.start.assert_not_called()
+
     def test_cli_requires_explicit_disposable_confirmation(self):
         result = subprocess.run(
             [sys.executable, str(TOOLS / "rotation_manual.py"), "run",
@@ -411,6 +477,22 @@ class RotationManualTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn("--disposable is required", result.stderr)
+
+    def test_no_arguments_prints_same_help_as_help_option(self):
+        script = str(TOOLS / "rotation_manual.py")
+        help_result = subprocess.run([sys.executable, script, "--help"], text=True, capture_output=True)
+        no_args = subprocess.run([sys.executable, script], text=True, capture_output=True)
+        self.assertEqual(help_result.returncode, 0)
+        self.assertEqual(no_args.returncode, 2)
+        self.assertEqual(no_args.stderr, help_result.stdout)
+
+    def test_list_does_not_require_config_or_root(self):
+        with patch.object(sys, "argv", ["tool", "list"]), \
+                patch.object(manual, "list_devices", return_value="devices\n") as listing, \
+                patch("sys.stdout", new_callable=io.StringIO) as output:
+            manual.main()
+            listing.assert_called_once_with()
+            self.assertEqual(output.getvalue(), "devices\n")
 
     def test_configuration_rejects_overlapping_paths(self):
         example = self.example()
@@ -559,6 +641,16 @@ class RotationManualTests(unittest.TestCase):
                     with self.assertRaisesRegex(manual.ManualRotationError, "Another rotation operation"):
                         with manual.operation_lock(directory):
                             self.fail("unexpected lock acquisition")
+
+    def test_operation_lock_does_not_relabel_errors_from_its_body(self):
+        metadata = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)
+        lock_metadata = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=0, st_nlink=1)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(Path, "stat", return_value=metadata), \
+                patch.object(manual.os, "fstat", return_value=lock_metadata):
+            with self.assertRaisesRegex(FileNotFoundError, "source missing"):
+                with manual.operation_lock(directory):
+                    raise FileNotFoundError("source missing")
 
     def test_unmount_failure_never_reports_success(self):
         config = self.example()

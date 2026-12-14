@@ -13,7 +13,8 @@ snapshot entries and nested subvolumes are handled explicitly.
 - Record the safety decisions in the guard and rotation designs.
 - Install a separate guard configuration and use it in startup, monitoring,
   stop and emergency paths; keep the project independent of Compose errors.
-- Accept `/` for the source root, reject nested content as before, and keep
+- Initially accepted `/` for the source root; this is superseded by `*` in
+  the [selection design](../design/rotation-selection-and-cli.md). Reject nested content and keep
   the temporary source snapshot out of the copy. Require explicit confirmation
   for every root-source run because rsync replaces the external mirror.
 - Test configured identities, failure and stop paths, source selection,

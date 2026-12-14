@@ -21,6 +21,10 @@ class RotationDiskError(Exception):
 LOG = logging.getLogger(__name__)
 
 
+def list_devices():
+    return run(["lsblk", "-o", "NAME,SERIAL,FSTYPE,UUID,MOUNTPOINTS"])
+
+
 def _private_file(path):
     try:
         if Path(path).resolve(strict=True) != Path(path):
