@@ -79,19 +79,25 @@ def _subvolume(path):
     return fields["UUID"], fields["Parent UUID"], ro == "ro=true"
 
 
-def _reject_nested(repository):
+def _reject_nested(repository, *, root_subvolume=False, snapshot_stub=None):
     try:
         root = repository.lstat()
-        if not stat.S_ISDIR(root.st_mode) or root.st_ino in (2, 256):
-            raise RotationSourceError("Repository must be an ordinary directory")
+        if (not stat.S_ISDIR(root.st_mode)
+                or (root.st_ino != 256 if root_subvolume else root.st_ino in (2, 256))):
+            raise RotationSourceError("Unexpected repository directory or subvolume")
 
         def walk_error(exc):
             raise RotationSourceError(f"Cannot inspect repository: {exc}") from exc
 
         for directory, names, _ in os.walk(repository, followlinks=False, onerror=walk_error):
-            for name in names:
+            for name in list(names):
                 path = Path(directory) / name
                 metadata = path.lstat()
+                if snapshot_stub is not None and path == repository / snapshot_stub:
+                    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_ino != 2:
+                        raise RotationSourceError("Unexpected source snapshot entry")
+                    names.remove(name)
+                    continue
                 if stat.S_ISLNK(metadata.st_mode):
                     continue
                 if metadata.st_dev != root.st_dev or metadata.st_ino in (2, 256):
@@ -167,7 +173,8 @@ class SourceSnapshot:
         self.config = config
         self.api = api
         self.parent = Path(config["source_parent"])
-        self.repository = self.parent / config["repository"]
+        self.root_source = config["repository"] == "/"
+        self.repository = self.parent if self.root_source else self.parent / config["repository"]
         self.container = DuplicatiContainer(config, self.repository)
         self.marker = CredentialStore(Path(state_directory) / "source-operation.json")
 
@@ -235,7 +242,7 @@ class SourceSnapshot:
                 try:
                     self.verify_storage()
                     self.container.guards_inactive()
-                    _reject_nested(self.repository)
+                    _reject_nested(self.repository, root_subvolume=self.root_source)
                     if os.path.lexists(snapshot):
                         raise RotationSourceError("Source snapshot path already exists")
                     marker["phase"] = "snapshot-intent"
@@ -247,6 +254,8 @@ class SourceSnapshot:
                         raise RotationSourceError("Source snapshot identity or read-only property is unexpected")
                     marker.update(phase="snapshot-created", snapshot_uuid=snapshot_uuid)
                     self.marker.write(directory, marker)
+                    if self.root_source:
+                        _reject_nested(snapshot, root_subvolume=True, snapshot_stub=snapshot.name)
                 finally:
                     if stopped:
                         original = sys.exc_info()[1]
@@ -271,7 +280,7 @@ class SourceSnapshot:
                         except (RotationAPIError, RotationSourceError, ExternalCopyError, OSError) as exc:
                             prefix = f"{original}; " if original is not None else ""
                             raise RotationSourceError(f"{prefix}Duplicati restart failed: {exc}") from exc
-                yield snapshot / self.config["repository"]
+                yield snapshot if self.root_source else snapshot / self.config["repository"]
             finally:
                 if restarted:
                     original = sys.exc_info()[1]

@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import importlib.util
 import io
 import json
@@ -197,6 +197,17 @@ class RotationSourceTests(unittest.TestCase):
         self.assertIn("resume", self.events)
         self.assertFalse((self.state / "source-operation.json").exists())
 
+    def test_root_source_snapshots_and_copies_subvolume_root(self):
+        self.source.config["repository"] = "/"
+        self.source.root_source = True
+        self.source.repository = self.parent
+        with self.mocked_commands(), patch.object(source_module, "_reject_nested") as reject:
+            with self.source.capture() as repository:
+                self.assertEqual(repository.parent, self.parent)
+                self.assertTrue(repository.name.startswith(".rotation-source-"))
+        reject.assert_any_call(self.parent, root_subvolume=True)
+        reject.assert_any_call(repository, root_subvolume=True, snapshot_stub=repository.name)
+
     def test_snapshot_failure_restarts_container_and_clears_marker(self):
         self.failure = ("btrfs", "subvolume", "snapshot")
         with self.mocked_commands(), self.assertRaisesRegex(source_module.ExternalCopyError, "simulated"):
@@ -267,6 +278,25 @@ class RotationSourceTests(unittest.TestCase):
                 with self.assertRaisesRegex(source_module.RotationSourceError, "Nested"):
                     source_module._reject_nested(self.parent / "poc")
 
+    def test_root_snapshot_allows_only_its_own_valid_stub(self):
+        snapshot = self.parent / "poc"
+        stub = snapshot / ".rotation-source-123"
+        nested = snapshot / "nested"
+        stub.mkdir()
+        nested.mkdir()
+        original = Path.lstat
+
+        def fake_lstat(path):
+            result = original(path)
+            inode = 256 if path in (snapshot, nested) else 2 if path == stub else result.st_ino
+            return SimpleNamespace(st_mode=result.st_mode, st_dev=result.st_dev, st_ino=inode)
+
+        with patch.object(Path, "lstat", autospec=True, side_effect=fake_lstat):
+            with self.assertRaisesRegex(source_module.RotationSourceError, "Nested"):
+                source_module._reject_nested(snapshot, root_subvolume=True, snapshot_stub=stub.name)
+            nested.rmdir()
+            source_module._reject_nested(snapshot, root_subvolume=True, snapshot_stub=stub.name)
+
     def test_existing_marker_blocks_before_pausing(self):
         (self.state / "source-operation.json").write_text("{}")
         with self.mocked_commands(), self.assertRaisesRegex(source_module.RotationSourceError, "marker exists"):
@@ -328,6 +358,43 @@ class RotationManualTests(unittest.TestCase):
                 with self.assertRaisesRegex(manual.ManualRotationError, "Duplicate"):
                     manual.load_config(path)
 
+    def test_root_configuration_requires_explicit_confirmation_before_mount(self):
+        config = self.example()
+        config["source"]["repository"] = "/"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(config))
+            with patch.object(manual, "_private_file"):
+                self.assertEqual(manual.load_config(path)["source"]["repository"], "/")
+        state = MagicMock()
+        state.status.return_value = {"transaction": None, "holds": []}
+        with patch.object(manual, "operation_lock", return_value=nullcontext()), \
+                patch.object(manual, "RotationJournal", return_value=state), \
+                patch.object(manual, "mounted_disk") as mounted:
+            with self.assertRaisesRegex(manual.ManualRotationError, "confirm-root-mirror"):
+                manual.execute(config, "run", LUKS)
+            mounted.assert_not_called()
+
+    def test_confirmed_root_run_excludes_its_snapshot_from_copy(self):
+        config = self.example()
+        config["source"]["repository"] = "/"
+        state = MagicMock()
+        state.status.return_value = {"transaction": None, "holds": []}
+        snapshot = Path("/source/.rotation-source-" + "a" * 32)
+        source = MagicMock()
+        source.capture.return_value = nullcontext(snapshot)
+        copier = MagicMock()
+        with patch.object(manual, "operation_lock", return_value=nullcontext()), \
+                patch.object(manual, "RotationJournal", return_value=state), \
+                patch.object(manual, "mounted_disk", return_value=nullcontext("disk")), \
+                patch.object(manual, "DuplicatiAPI"), \
+                patch.object(manual, "SourceSnapshot", return_value=source), \
+                patch.object(manual, "ExternalCopy", return_value=copier), \
+                patch.object(manual.os.path, "lexists", return_value=False), \
+                patch("sys.stdout", new_callable=io.StringIO):
+            manual.execute(config, "run", LUKS, confirm_root_mirror=True)
+        copier.copy.assert_called_once_with(LUKS, FILESYSTEM, SOURCE, snapshot, exclude=snapshot.name)
+
     def test_cli_requires_explicit_disposable_confirmation(self):
         result = subprocess.run(
             [sys.executable, str(TOOLS / "rotation_manual.py"), "run",
@@ -371,7 +438,7 @@ class RotationManualTests(unittest.TestCase):
             events.append("snapshot cleanup")
 
         copier = MagicMock()
-        copier.copy.side_effect = lambda *_: events.append("copy")
+        copier.copy.side_effect = lambda *_, **_kwargs: events.append("copy")
         source = MagicMock()
         source.capture.side_effect = capture
         with patch.object(manual, "operation_lock", lock), \

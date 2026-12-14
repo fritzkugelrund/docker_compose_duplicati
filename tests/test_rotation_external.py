@@ -259,6 +259,25 @@ class ExternalCopyTests(unittest.TestCase):
             self.assertEqual((target / "new").read_text(encoding="utf-8"), "new backup")
             self.assertFalse((target / "old").exists())
 
+    def test_root_snapshot_exclusion_does_not_hide_job_folders_or_protect_old_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "source", root / external.CURRENT
+            source.mkdir()
+            target.mkdir()
+            temporary = ".rotation-source-" + "a" * 32
+            (source / temporary).mkdir()
+            (source / "job").mkdir()
+            (source / "job" / "data").write_text("backup")
+            (target / temporary).mkdir()
+            (target / "old").write_text("stale")
+            disk = external.BtrfsExternal(root, "/dev/mapper/not-used", FILESYSTEM)
+            with patch.object(disk, "inspect", return_value=external.Subvolume(CURRENT, None, False)):
+                disk.copy(source, CURRENT, exclude=temporary)
+            self.assertEqual((target / "job" / "data").read_text(), "backup")
+            self.assertFalse((target / temporary).exists())
+            self.assertFalse((target / "old").exists())
+
     def test_mount_verification_rejects_wrong_identity_and_nested_mounts(self):
         mount = Path("/verified/mount")
         disk = external.BtrfsExternal(mount, "/dev/mapper/test", FILESYSTEM)

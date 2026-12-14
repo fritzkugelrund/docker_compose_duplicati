@@ -46,6 +46,41 @@ def compose_environment(mounts=MOUNTS):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_guard_configuration_selects_project_and_key_independently_of_compose(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "configs").mkdir()
+            path = root / "configs/guard.json"
+            path.write_text(json.dumps({"project": "backup", "settings_key": "/etc/backup.key"}))
+            path.chmod(0o600)
+            metadata = path.lstat()
+            with patch.object(guard, "ROOT", root), patch.object(guard, "PROJECT", "duplicati-poc"), \
+                    patch.object(guard, "KEY", Path("/etc/old.key")), \
+                    patch.object(Path, "lstat", return_value=type("Metadata", (), {
+                        "st_mode": metadata.st_mode, "st_uid": 0, "st_nlink": 1,
+                    })()):
+                guard.load_guard_configuration()
+                self.assertEqual(guard.PROJECT, "backup")
+                self.assertEqual(guard.KEY, Path("/etc/backup.key"))
+                with patch.object(guard, "run", side_effect=["id\n", ""]) as run:
+                    guard.stop_containers()
+                self.assertIn("label=com.docker.compose.project=backup", run.call_args_list[0].args[0])
+
+    def test_guard_configuration_rejects_invalid_project_and_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "configs").mkdir()
+            path = root / "configs/guard.json"
+            for project, key in (("bad/project", "/etc/key"), ("backup", "../key")):
+                path.write_text(json.dumps({"project": project, "settings_key": key}))
+                path.chmod(0o600)
+                metadata = path.lstat()
+                with patch.object(guard, "ROOT", root), patch.object(Path, "lstat",
+                        return_value=type("Metadata", (), {"st_mode": metadata.st_mode,
+                                                           "st_uid": 0, "st_nlink": 1})()):
+                    with self.assertRaises(guard.GuardError):
+                        guard.load_guard_configuration()
+
     def test_derives_bind_paths_and_storage_identities(self):
         with patch.object(guard, "run", side_effect=[json.dumps(configuration()), compose_environment()]):
             self.assertEqual(guard.check_configuration(), MOUNTS)
@@ -80,6 +115,13 @@ class ConfigurationTests(unittest.TestCase):
                 with patch.object(guard, "run", side_effect=[json.dumps(configuration()), bad]):
                     with self.assertRaises(guard.GuardError):
                         guard.check_configuration()
+
+    def test_project_mismatch_is_rejected(self):
+        config = configuration()
+        config["name"] = "other-project"
+        with patch.object(guard, "run", side_effect=[json.dumps(config), compose_environment()]):
+            with self.assertRaisesRegex(guard.GuardError, "project"):
+                guard.check_configuration()
 
     def test_configured_uuid_controls_mount_check(self):
         config = configuration()
@@ -146,6 +188,26 @@ class MountTests(unittest.TestCase):
 
 
 class ContainerTests(unittest.TestCase):
+    def test_selected_settings_key_must_be_private_and_nonempty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Path(directory) / "key"
+            key.write_text("test-key\n")
+            key.chmod(0o600)
+            parent_stat = type("Metadata", (), {"st_mode": 0o40755, "st_uid": 0})()
+            real_fstat = os.fstat
+
+            def fstat(fd):
+                result = real_fstat(fd)
+                return type("Metadata", (), {"st_mode": result.st_mode, "st_uid": 0,
+                                              "st_nlink": result.st_nlink})()
+
+            with patch.object(guard, "KEY", key), patch.object(Path, "stat", return_value=parent_stat), \
+                    patch.object(guard.os, "fstat", side_effect=fstat):
+                self.assertEqual(guard.read_settings_key(), "test-key")
+                key.chmod(0o644)
+                with self.assertRaisesRegex(guard.GuardError, "private"):
+                    guard.read_settings_key()
+
     def test_running_container_must_match_binds_and_restart_policy(self):
         mounts = [
             {"Type": "bind", "Source": source, "Destination": target}
@@ -182,7 +244,7 @@ class ContainerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             key = Path(directory) / "key"
             key.write_text("test-key\n", encoding="utf-8")
-            with patch.object(guard, "KEY", key), patch.object(guard, "validate") as validate:
+            with patch.object(guard, "read_settings_key", return_value="test-key"), patch.object(guard, "validate") as validate:
                 with patch.object(guard, "run") as run, patch.object(guard, "running_containers", return_value=[]):
                     with self.assertRaises(guard.GuardError):
                         guard.start()
@@ -245,7 +307,7 @@ class ContainerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             key = Path(directory) / "key"
             key.write_text("test-key\n", encoding="utf-8")
-            with patch.object(guard, "KEY", key), patch.object(Path, "is_dir", return_value=True):
+            with patch.object(guard, "read_settings_key", return_value="test-key"), patch.object(Path, "is_dir", return_value=True):
                 with patch.object(Path, "is_block_device", return_value=True), patch.object(guard, "run", side_effect=fake_run):
                     guard.start()
                     self.assertEqual(state["up_calls"], 1)
@@ -269,6 +331,7 @@ class InstallerTests(unittest.TestCase):
                 "configs/duplicati-monitor.timer", "configs/duplicati-emergency.service",
             ):
                 shutil.copyfile(project / relative, checkout / relative)
+            shutil.copyfile(project / "configs/guard.json.example", checkout / "configs/guard.json")
             destination = root / "installed"
             unit_dir = root / "units"
             unit_dir.mkdir()
@@ -294,6 +357,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(log.read_text(encoding="utf-8"), "daemon-reload\n")
             self.assertEqual((destination / "compose.yaml").read_bytes(), (project / "compose.yaml").read_bytes())
             self.assertEqual((destination / "configs/compose.env").stat().st_mode & 0o777, 0o600)
+            self.assertEqual((destination / "configs/guard.json").stat().st_mode & 0o777, 0o600)
             self.assertEqual(len(list(unit_dir.iterdir())), 4)
             for name in ("duplicati.service", "duplicati-monitor.service", "duplicati-emergency.service"):
                 self.assertIn(str(guard.ROOT / "duplicati_guard.py"), (unit_dir / name).read_text(encoding="utf-8"))

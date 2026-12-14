@@ -1,0 +1,4 @@
+{
+  "project": "duplicati-poc",
+  "settings_key": "/etc/duplicati-poc-settings.key"
+}

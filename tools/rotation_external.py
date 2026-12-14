@@ -159,15 +159,20 @@ class BtrfsExternal:
         self.verify()
         run(["btrfs", "filesystem", "sync", str(self.mount)])
 
-    def copy(self, source, expected):
+    def copy(self, source, expected, *, exclude=None):
         current = self.inspect(CURRENT)
         if current is None or current.uuid != expected or current.readonly:
             raise ExternalCopyError("External current subvolume changed")
         path = Path(source)
         if not path.is_absolute() or path.is_symlink() or not path.is_dir():
             raise ExternalCopyError("Source must be a verified absolute snapshot directory")
-        run(["rsync", "--archive", "--hard-links", "--acls", "--xattrs", "--numeric-ids",
-             "--delete", "--one-file-system", "--", str(path) + "/", str(self._path(CURRENT)) + "/"])
+        args = ["rsync", "--archive", "--hard-links", "--acls", "--xattrs", "--numeric-ids",
+                "--delete", "--one-file-system"]
+        if exclude is not None:
+            if not re.fullmatch(r"\.rotation-source-[0-9a-f]{32}", exclude):
+                raise ExternalCopyError("Invalid source snapshot exclusion")
+            args += ["--filter", f"-s /{exclude}"]
+        run(args + ["--", str(path) + "/", str(self._path(CURRENT)) + "/"])
 
 
 def _match(value, expected, description, *, parent=None, readonly=None):
@@ -192,7 +197,7 @@ class ExternalCopy:
     def _layout(self):
         return {name: self.disk.inspect(name) for name in NAMES}
 
-    def copy(self, disk_uuid, filesystem_uuid, enrolled_uuid, source):
+    def copy(self, disk_uuid, filesystem_uuid, enrolled_uuid, source, *, exclude=None):
         if filesystem_uuid != self.disk.filesystem_uuid:
             raise ExternalCopyError("External filesystem does not match the enrolled filesystem")
         if self.journal.status()["transaction"] is not None:
@@ -214,7 +219,10 @@ class ExternalCopy:
                 raise ExternalCopyError("Rollback snapshot was not created")
             self.journal.snapshot_created(previous.uuid, previous.parent, previous.readonly)
             self.journal.start_copy()
-            self.disk.copy(source, current.uuid)
+            if exclude is None:
+                self.disk.copy(source, current.uuid)
+            else:
+                self.disk.copy(source, current.uuid, exclude=exclude)
             self.disk.sync()
             self.journal.commit_copy()
         except (ExternalCopyError, JournalError) as exc:

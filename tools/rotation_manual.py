@@ -69,8 +69,8 @@ def load_config(path):
             _path(source[field], field)
         repository = source["repository"]
         if (not isinstance(repository, str) or repository in ("", ".", "..")
-                or "/" in repository or "\x00" in repository):
-            raise ManualRotationError("repository must be a single directory name")
+                or (repository != "/" and "/" in repository) or "\x00" in repository):
+            raise ManualRotationError("repository must be / or a single directory name")
         for field in ("container", "project"):
             if not isinstance(source[field], str) or not source[field] or "\x00" in source[field]:
                 raise ManualRotationError(f"Invalid {field}")
@@ -133,7 +133,7 @@ def _disk(config, selected):
     return matches[0]
 
 
-def execute(config, command, selected=None):
+def execute(config, command, selected=None, confirm_root_mirror=False):
     state_path = Path(config["state_directory"])
     journal = RotationJournal(state_path)
     with operation_lock(state_path):
@@ -155,6 +155,8 @@ def execute(config, command, selected=None):
             return
         record = _disk(config, selected)
         if command == "run":
+            if config["source"]["repository"] == "/" and not confirm_root_mirror:
+                raise ManualRotationError("Root-source mirror requires --confirm-root-mirror")
             if state["transaction"] is not None:
                 raise ManualRotationError("An external transaction requires recovery first")
             if selected in state["holds"]:
@@ -175,7 +177,9 @@ def execute(config, command, selected=None):
             source = SourceSnapshot(config["source"], api, state_path)
             with source.capture() as repository:
                 logging.info("Copying the source snapshot to the external disk")
-                copy.copy(selected, record["filesystem_uuid"], record["subvolume_uuid"], repository)
+                excluded = repository.name if config["source"]["repository"] == "/" else None
+                copy.copy(selected, record["filesystem_uuid"], record["subvolume_uuid"], repository,
+                          exclude=excluded)
         print("Copy completed and disk was unmounted and locked; verify restores separately.")
 
 
@@ -186,16 +190,20 @@ def main():
     parser.add_argument("--disk", help="enrolled LUKS UUID (required for run and recover-external)")
     parser.add_argument("--disposable", action="store_true",
                         help="confirm run uses disposable media and temporarily stops Duplicati")
+    parser.add_argument("--confirm-root-mirror", action="store_true",
+                        help="confirm root-source rsync may delete the previous external layout")
     args = parser.parse_args()
     if (args.command in ("run", "recover-external")) != (args.disk is not None):
         parser.error("--disk is required for run and recover-external only")
     if args.disposable != (args.command == "run"):
         parser.error("--disposable is required for run only")
+    if args.confirm_root_mirror and args.command != "run":
+        parser.error("--confirm-root-mirror is valid for run only")
     if os.geteuid() != 0:
         parser.exit(1, "ERROR: run as root\n")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
-        execute(load_config(args.config), args.command, args.disk)
+        execute(load_config(args.config), args.command, args.disk, args.confirm_root_mirror)
     except (ManualRotationError, RotationDiskError, RotationSourceError, RotationAPIError,
             ExternalCopyError, JournalError, OSError, EOFError, KeyboardInterrupt) as exc:
         parser.exit(1, f"ERROR: {exc}\n")

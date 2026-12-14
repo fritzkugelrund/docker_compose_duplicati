@@ -9,8 +9,8 @@ off-site disk rotation runner is included.
 
 The [rotation plan](doc/plans/external-disk-rotation.md) and
 [design](doc/design/external-disk-rotation.md) describe the intended service.
-**The manual runner is untested end to end on real disks. Use disposable
-media only. Scheduling and the exchange-monitor service are not implemented.**
+**The manual runner remains experimental. Use disposable media only.
+Scheduling and the exchange-monitor service are not implemented.**
 
 A prototype connects disk unlocking and mounting, Duplicati coordination,
 read-only source snapshots, rsync and journaled external rollback. Its
@@ -19,9 +19,9 @@ Duplicati repository is restorable.
 
 The unfinished rotation API client has successfully retrieved authenticated
 status twice over the host bridge, rotating its refresh credentials each time.
-The manual runner uses this client. Live pause/resume, crash recovery and
-end-to-end testing remain prerequisites; no rotation timer or service is
-installed by this repository.
+The manual runner uses this client. One manual PoC copy completed on a
+real disk; independent restore, interruption recovery and the new root-source
+mode remain unverified. No rotation timer or service is installed.
 
 ### Manual disposable rotation
 
@@ -60,6 +60,18 @@ and disabled.
      --config /etc/duplicati-backup-rotation/rotation.json \
      --disk ENROLLED-LUKS-UUID --disposable
    ```
+
+For a container binding the source subvolume itself, set
+`source.repository` to `/` (the root of `source.source_parent`, not the Btrfs
+top-level filesystem). Set the source container, project and `data_path` to
+the actual deployment. A root-source run additionally requires
+`--confirm-root-mirror` every time. The disk is a mirror: rsync uses
+`--delete` and can remove the previous external layout when switching sources.
+Keep an independent copy and verify the source and destination first. The
+temporary snapshot's own entry is excluded; other nested mounts, subvolumes
+and snapshot stubs are rejected. The current Compose and runner expect this
+host source at `/backup-repositories` inside the container; job destinations
+must use that container path.
 
 The runner reports progress to stderr and exits successfully only after the
 snapshot is cleaned up and the external disk is unmounted and locked.
@@ -149,6 +161,40 @@ Keep protected copies of both separately from the appliance, and test
 unlocking with the recovery passphrase. If preparation fails, do not assume
 the disk is unchanged or rerun blindly: the helper reports the retained
 key location for investigation. The example schedule is not active.
+
+### Read-only disk inspection
+
+The [inspection helper](tools/inspect_rotation_disk.py) lists disks and mounts
+the selected LUKS disk read-only, with Btrfs log replay disabled. It mounts
+the filesystem top level; the repository is under `current/`. See the
+[design](doc/design/rotation-disk-inspection.md). Confirm the disk identity
+and serial independently. Do not run rotation, remove the disk, or change
+its mapping or mounts while inspecting it; there is no persistent inspection
+lock. Check the rotation journal for an unfinished transaction first.
+
+On the host, create a new empty mount directory and use the enrolled host key:
+
+```sh
+python3 tools/inspect_rotation_disk.py --help
+python3 tools/inspect_rotation_disk.py list
+sudo -A mkdir -m 700 /mnt/duplicati-inspect
+sudo -A python3 tools/inspect_rotation_disk.py mount LUKS-UUID /mnt/duplicati-inspect
+sudo -A ls -la /mnt/duplicati-inspect/current
+sudo -A python3 tools/inspect_rotation_disk.py unmount LUKS-UUID /mnt/duplicati-inspect
+sudo -A rmdir /mnt/duplicati-inspect
+```
+
+By default the helper uses `/etc/duplicati-backup-rotation/rotation.json`;
+use `--config` if it is elsewhere. To use the recovery passphrase instead,
+add `--rescue-passphrase` to `mount`. Without the configuration, also supply
+`--filesystem-uuid EXPECTED-BTRFS-UUID` to both `mount` and `unmount`; obtain
+that UUID independently from protected recovery records. The passphrase is
+entered directly into cryptsetup, not passed on the command line.
+
+Stop on errors and inspect the mount and mapping before retrying or removing
+the disk. The helper deliberately leaves ambiguous mappings for
+investigation. Viewing repository files does not establish that Duplicati can
+restore their contents; test a separate restore.
 
 ### Optional external-disk standby
 
@@ -331,6 +377,8 @@ See the [plan](doc/plans/initial-deployment.md) and
   repository bind mount, external macvlan and host-access bridge attachments.
 - [configs/compose.env.example](configs/compose.env.example): non-secret PoC
   configuration template. The local `configs/compose.env` is ignored by Git.
+- [configs/guard.json.example](configs/guard.json.example): independent guard
+  project and settings-key path; local `configs/guard.json` is ignored by Git.
 - [configs/network.env.example](configs/network.env.example): shared
   host-local macvlan inventory template for the optional network helper.
 - [tools/](tools/): optional host-side systemd installation and storage
@@ -484,10 +532,21 @@ Set the expected UUID and Btrfs filesystem root for each source in
 for `/backup-repositories`. These settings are required by the guard;
 missing or invalid values prevent startup. Review the identity settings
 independently when changing a path so that a wrong filesystem cannot be
-accepted. The Compose project name and key location remain specific to the
-PoC and require a reviewed code update to change.
+accepted.
 
-The install helper snapshots `compose.yaml` and `configs/compose.env` under
+Before installation, copy `configs/guard.json.example` to
+`configs/guard.json` and set `project` to the exact Compose project name and
+`settings_key` to the absolute path of the intended key. The key must be
+a nonempty root-owned private regular file, with trusted parent directories
+and no symlinks. The guard reads this separate configuration for all actions,
+including stopping on a Compose error. It must not be changed while the
+service or monitor is active; a changed project can leave the old container
+unmanaged. Missing or invalid guard configuration also prevents identifying
+the container to stop. Keep the existing key for an existing database; use a
+separately secured new key only for a new independent database.
+
+The install helper snapshots `compose.yaml`, `configs/compose.env` and
+`configs/guard.json` under
 root-owned `/etc/duplicati-guard`; it does not use subsequent checkout
 edits automatically. Review those files before installation: the privileged
 service trusts the installed Compose configuration. The helper also installs
@@ -529,10 +588,11 @@ journalctl -u duplicati.service -u duplicati-monitor.service \
 After a failure, inspect the journal and storage, correct the cause and
 verify both mount identities before an approved
 `sudo systemctl restart duplicati.service`. A healthy later check does
-not automatically restart Duplicati. For an update, stop and disable the
-units with approval, review and remove the installed snapshot and four units,
-run `systemctl daemon-reload`, then reinstall and re-enable deliberately.
-Never remove the settings key as part of this procedure.
+not automatically restart Duplicati. For an update, stop and disable the units with approval, verify the old
+container has stopped, review and remove the installed snapshot and four
+units, run `systemctl daemon-reload`, then reinstall and re-enable
+deliberately. Existing installations must provide the new `guard.json`
+before reinstalling. Never remove the settings key as part of this procedure.
 
 The guard is not a general disk health check: the device can fail between
 checks or stay visible while reads and writes fail. A blocked kernel I/O

@@ -3,6 +3,15 @@
 The [plan](../plans/systemd-storage-guard.md) covers a host-local PoC guard,
 not a general disk health or backup monitoring system.
 
+The [configuration plan](../plans/configurable-guard-and-root-source.md)
+adds a separate installed guard configuration for the Compose project and
+settings-key path. The project is used for stop and emergency operations
+even if Compose configuration cannot be parsed. It must match the resolved
+Compose project. Do not edit the installed guard configuration while the
+service or monitor is active: changing its project could leave the previous
+container unmanaged. If that configuration is missing or damaged, stop
+operations cannot safely identify a project and report an error.
+
 - A root-run systemd startup service gets the two bind sources from the
   resolved Compose configuration. The matching expected filesystem UUIDs
   and filesystem roots come from the installed `configs/compose.env`
