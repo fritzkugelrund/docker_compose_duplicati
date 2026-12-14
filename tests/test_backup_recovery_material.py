@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +10,8 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import sys
+from types import SimpleNamespace
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -16,10 +19,75 @@ SPEC = importlib.util.spec_from_file_location(
     Path(__file__).resolve().parents[1] / "tools/backup_recovery_material.py",
 )
 recovery = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(recovery)
+with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "tools"), *sys.path]):
+    SPEC.loader.exec_module(recovery)
 
 
 class RecoveryBackupTests(unittest.TestCase):
+    def test_main_exports_under_rotation_lock_after_journal_validation(self):
+        state = Path("/var/lib/duplicati-backup/rotation")
+        events = []
+
+        @contextmanager
+        def lock(directory):
+            self.assertEqual(directory, state)
+            events.append("lock")
+            yield
+            events.append("unlock")
+
+        class Journal:
+            def __init__(self, directory):
+                self.directory = directory
+
+            def status(self):
+                events.append(("validate", self.directory))
+
+        def export(*args):
+            events.append("export")
+            return Path("/recovery/archive.gpg")
+
+        with patch.object(recovery.os, "geteuid", return_value=0), \
+                patch.object(recovery.sys.stdin, "isatty", return_value=True), \
+                patch.object(recovery.sys, "argv", ["backup", "--mount", "/recovery",
+                                                   "--filesystem-uuid", "test"]), \
+                patch.object(recovery, "recovery_inputs", return_value=([Path("/input")], state)), \
+                patch.object(recovery.getpass, "getpass", return_value="passphrase"), \
+                patch.object(recovery, "operation_lock", lock), \
+                patch.object(recovery, "RotationJournal", Journal), \
+                patch.object(recovery, "backup", side_effect=export):
+            self.assertEqual(recovery.main(), 0)
+        self.assertEqual(events, ["lock", ("validate", state), "export", "unlock"])
+
+    def test_inventory_includes_guard_key_ca_journal_and_each_enrolled_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guard = root / "guard"
+            (guard / "configs").mkdir(parents=True)
+            keys = root / "keys"
+            keys.mkdir()
+            state = root / "state"
+            state.mkdir()
+            settings, ca, config = root / "settings.key", root / "ca.pem", root / "rotation.json"
+            key = keys / "disk.key"
+            for path in (settings, ca, config, key, state / "rotation.json",
+                         guard / "compose.yaml", guard / "configs/compose.env"):
+                path.write_text("test")
+            (guard / "configs/guard.json").write_text(json.dumps({"settings_key": str(settings)}))
+            args = SimpleNamespace(guard_dir=guard, rotation_config=config, settings_key=settings,
+                                   key_dir=keys, include=[])
+            rotation = {"disks": [{"key_file": str(key)}],
+                        "api": {"ca_file": str(ca)}, "state_directory": str(state)}
+            with patch.object(recovery, "load_config", return_value=rotation):
+                inputs, directory = recovery.recovery_inputs(args)
+                self.assertIn(guard / "configs/guard.json", inputs)
+                self.assertIn(ca, inputs)
+                self.assertIn(settings, inputs)
+                self.assertIn(state / "rotation.json", inputs)
+                self.assertEqual(directory, state)
+                rotation["disks"][0]["key_file"] = str(root / "outside")
+                with self.assertRaisesRegex(recovery.BackupError, "outside key directory"):
+                    recovery.recovery_inputs(args)
+
     def test_missing_required_input_fails_before_prompt_or_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             missing = str(Path(directory) / "missing.json")

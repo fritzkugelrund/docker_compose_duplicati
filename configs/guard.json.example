@@ -1,4 +1,4 @@
 {
-  "project": "duplicati-poc",
-  "settings_key": "/etc/duplicati-poc-settings.key"
+  "project": "backup",
+  "settings_key": "/etc/duplicati-backup/private/duplicati-settings.key"
 }

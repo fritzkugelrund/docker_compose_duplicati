@@ -1,24 +1,24 @@
 {
   "external_mount": "/data/backup-storage/external",
   "schedule": "Mon,Wed,Fri *-*-* 02:00:00",
-  "state_directory": "/var/lib/duplicati-backup-rotation",
+  "state_directory": "/var/lib/duplicati-backup/rotation",
   "source": {
     "source_parent": "/data/backup-storage/internal",
-    "repository": "poc",
+    "repository": "/",
     "source_filesystem_uuid": "9604b754-b0da-40b7-99b2-8037bb0da367",
     "source_fsroot": "/internal-backup",
     "source_subvolume_uuid": "16cc9551-3422-7840-a4f2-371d59bfd3c1",
-    "data_path": "/data/docker/duplicati/poc",
+    "data_path": "/data/docker/duplicati",
     "data_filesystem_uuid": "eaa5504b-5c2a-42c1-92c8-3f5c55c54454",
     "data_fsroot": "/docker-data",
-    "container": "duplicati-poc-duplicati-1",
-    "project": "duplicati-poc"
+    "container": "backup-duplicati-1",
+    "project": "backup"
   },
   "api": {
     "url": "https://backup.int.harzweg.lan:8200",
     "connect_ip": "172.30.255.13",
-    "ca_file": "/etc/duplicati-backup-rotation/private/duplicati-ca.pem",
-    "credentials": "/etc/duplicati-backup-rotation/private/api-credentials.json"
+    "ca_file": "/etc/duplicati-backup/ca/duplicati-ca.pem",
+    "credentials": "/var/lib/duplicati-backup/api/api-credentials.json"
   },
   "disks": []
 }

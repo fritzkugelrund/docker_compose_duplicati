@@ -344,6 +344,7 @@ class ContainerValidationTests(unittest.TestCase):
 class RotationManualTests(unittest.TestCase):
     def example(self):
         config = json.loads((TOOLS.parent / "configs/rotation.json.example").read_text())
+        config["source"]["repository"] = "poc"
         config["disks"] = [{"luks_uuid": LUKS, "filesystem_uuid": FILESYSTEM,
                             "subvolume_uuid": SOURCE, "key_file": "/private/key"}]
         return config

@@ -13,6 +13,10 @@ import sys
 import tarfile
 import uuid
 
+from rotation_disk import RotationDiskError
+from rotation_journal import JournalError, RotationJournal
+from rotation_manual import ManualRotationError, load_config, operation_lock
+
 
 class BackupError(Exception):
     pass
@@ -235,17 +239,47 @@ def backup(mount, expected_uuid, inputs, passphrase):
         os.close(directory)
 
 
+def recovery_inputs(args):
+    guard_config = args.guard_dir / "configs/guard.json"
+    required = [args.rotation_config, args.guard_dir / "compose.yaml",
+                args.guard_dir / "configs/compose.env", guard_config, args.settings_key]
+    for path in required:
+        if not path.is_file() or path.stat().st_size == 0:
+            raise BackupError(f"Required file is missing or empty: {path}")
+    try:
+        guard = json.loads(guard_config.read_text(encoding="utf-8"))
+        if not isinstance(guard, dict) or guard.get("settings_key") != str(args.settings_key):
+            raise BackupError("Settings key does not match guard configuration")
+    except (ValueError, UnicodeError) as exc:
+        raise BackupError(f"Invalid guard configuration: {exc}") from exc
+    rotation = load_config(args.rotation_config)
+    for disk in rotation["disks"]:
+        key = Path(disk["key_file"])
+        if not key.is_relative_to(args.key_dir) or not key.is_file() or key.stat().st_size == 0:
+            raise BackupError(f"Enrolled disk key is missing or outside key directory: {key}")
+    ca = Path(rotation["api"]["ca_file"])
+    journal = Path(rotation["state_directory"]) / "rotation.json"
+    for path in (ca, journal):
+        if not path.is_file() or path.stat().st_size == 0:
+            raise BackupError(f"Required file is missing or empty: {path}")
+    inputs = [args.key_dir, *required, ca, journal, *args.include]
+    marker = journal.parent / "source-operation.json"
+    if os.path.lexists(marker):
+        inputs.append(marker)
+    return inputs, journal.parent
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mount", type=Path, required=True, help="exact mount point of the separate backup device")
     parser.add_argument("--filesystem-uuid", required=True, help="expected filesystem UUID of that device")
-    parser.add_argument("--key-dir", type=Path, default=Path("/etc/duplicati-guard/keys"),
+    parser.add_argument("--key-dir", type=Path, default=Path("/etc/duplicati-backup/private/rotation"),
                         help="rotation host-key directory")
-    parser.add_argument("--rotation-config", type=Path, default=Path("/etc/duplicati-guard/configs/rotation.json"),
+    parser.add_argument("--rotation-config", type=Path, default=Path("/etc/duplicati-backup/rotation.json"),
                         help="rotation JSON configuration")
-    parser.add_argument("--guard-dir", type=Path, default=Path("/etc/duplicati-guard"),
+    parser.add_argument("--guard-dir", type=Path, default=Path("/etc/duplicati-backup/guard"),
                         help="directory containing installed compose.yaml and configs/compose.env")
-    parser.add_argument("--settings-key", type=Path, default=Path("/etc/duplicati-poc-settings.key"),
+    parser.add_argument("--settings-key", type=Path, default=Path("/etc/duplicati-backup/private/duplicati-settings.key"),
                         help="Duplicati settings encryption key file")
     parser.add_argument("--include", type=Path, action="append", default=[],
                         help="additional absolute file or directory to include (repeatable; no symlinks)")
@@ -257,22 +291,21 @@ def main():
             raise BackupError("An interactive terminal is required")
         if not args.filesystem_uuid.strip():
             raise BackupError("Filesystem UUID cannot be empty")
-        for required in (args.rotation_config, args.guard_dir / "compose.yaml",
-                         args.guard_dir / "configs/compose.env", args.settings_key):
-            if not required.is_file() or required.stat().st_size == 0:
-                raise BackupError(f"Required file is missing or empty: {required}")
+        inputs, state_directory = recovery_inputs(args)
         first = getpass.getpass("Independent archive passphrase: ")
         second = getpass.getpass("Confirm archive passphrase: ")
         if not first or first != second or any(char in first for char in "\n\r\0") or len(first.encode()) > 1024:
             raise BackupError("Passphrases must match, be nonempty and contain no newline (maximum 1024 bytes)")
-        inputs = [
-            args.key_dir, args.rotation_config, args.guard_dir / "compose.yaml",
-            args.guard_dir / "configs/compose.env", args.settings_key, *args.include,
-        ]
-        result = backup(args.mount, args.filesystem_uuid, inputs, first.encode())
+        with operation_lock(state_directory):
+            inputs, locked_state = recovery_inputs(args)
+            if locked_state != state_directory:
+                raise BackupError("Rotation state directory changed during recovery export")
+            RotationJournal(state_directory).status()
+            result = backup(args.mount, args.filesystem_uuid, inputs, first.encode())
         print(f"Encrypted archive verified and saved: {result}")
         return 0
-    except (BackupError, OSError, tarfile.TarError, EOFError, KeyboardInterrupt) as exc:
+    except (BackupError, ManualRotationError, RotationDiskError, JournalError,
+            OSError, tarfile.TarError, EOFError, KeyboardInterrupt) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

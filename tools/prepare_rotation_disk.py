@@ -226,9 +226,9 @@ The rotation service is not implemented. Use this prototype only with
 disposable test disks; do not rely on it for production backups.""",
     )
     parser.add_argument("disk", help="unmounted whole disk without partitions to erase and prepare")
-    parser.add_argument("--config", type=Path, default=Path("/etc/duplicati-guard/configs/rotation.json"),
+    parser.add_argument("--config", type=Path, default=Path("/etc/duplicati-backup/rotation.json"),
                         help="existing rotation JSON configuration")
-    parser.add_argument("--key-dir", type=Path, default=Path("/etc/duplicati-guard/keys"),
+    parser.add_argument("--key-dir", type=Path, default=Path("/etc/duplicati-backup/private/rotation"),
                         help="existing root-owned private directory for per-disk keys")
     args = parser.parse_args()
     try:

@@ -14,7 +14,7 @@ from rotation_disk import RotationDiskError, _private_file, _unmounted_empty, fi
 from rotation_external import ExternalCopyError, run
 
 
-DEFAULT_CONFIG = Path("/etc/duplicati-backup-rotation/rotation.json")
+DEFAULT_CONFIG = Path("/etc/duplicati-backup/rotation.json")
 
 
 class InspectionError(Exception):

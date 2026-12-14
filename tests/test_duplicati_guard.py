@@ -326,18 +326,26 @@ class InstallerTests(unittest.TestCase):
             for subdir in ("tools", "configs"):
                 (checkout / subdir).mkdir(parents=True)
             for relative in (
-                "compose.yaml", "configs/compose.env", "tools/duplicati_guard.py",
+                "compose.yaml", "configs/compose.env",
                 "configs/duplicati.service", "configs/duplicati-monitor.service",
                 "configs/duplicati-monitor.timer", "configs/duplicati-emergency.service",
             ):
                 shutil.copyfile(project / relative, checkout / relative)
+            for path in (project / "tools").glob("*.py"):
+                shutil.copyfile(path, checkout / "tools" / path.name)
             shutil.copyfile(project / "configs/guard.json.example", checkout / "configs/guard.json")
             destination = root / "installed"
+            config_root = root / "config-root"
+            tool_dir = root / "installed-tools"
+            state_root = root / "state-root"
             unit_dir = root / "units"
             unit_dir.mkdir()
             source = (project / "tools/install-systemd.sh").read_text(encoding="utf-8")
             self.assertIn(f"destination={guard.ROOT}", source)
             source = source.replace(f"destination={guard.ROOT}", f"destination={destination}")
+            source = source.replace("config_root=/etc/duplicati-backup", f"config_root={config_root}")
+            source = source.replace("tool_dir=/usr/local/lib/duplicati-backup", f"tool_dir={tool_dir}")
+            source = source.replace("state_root=/var/lib/duplicati-backup", f"state_root={state_root}")
             source = source.replace("unit_dir=/etc/systemd/system", f"unit_dir={unit_dir}")
             installer = checkout / "tools/install-systemd.sh"
             installer.write_text(source, encoding="utf-8")
@@ -358,9 +366,11 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((destination / "compose.yaml").read_bytes(), (project / "compose.yaml").read_bytes())
             self.assertEqual((destination / "configs/compose.env").stat().st_mode & 0o777, 0o600)
             self.assertEqual((destination / "configs/guard.json").stat().st_mode & 0o777, 0o600)
+            self.assertTrue((tool_dir / "rotation_manual.py").is_file())
             self.assertEqual(len(list(unit_dir.iterdir())), 4)
             for name in ("duplicati.service", "duplicati-monitor.service", "duplicati-emergency.service"):
-                self.assertIn(str(guard.ROOT / "duplicati_guard.py"), (unit_dir / name).read_text(encoding="utf-8"))
+                self.assertIn("/usr/local/lib/duplicati-backup/duplicati_guard.py",
+                              (unit_dir / name).read_text(encoding="utf-8"))
             second = subprocess.run(["sh", str(installer)], env=env, text=True, capture_output=True)
             self.assertNotEqual(second.returncode, 0)
             self.assertIn("Refusing to overwrite", second.stderr)

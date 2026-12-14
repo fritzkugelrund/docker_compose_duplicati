@@ -7,7 +7,10 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-destination=/etc/duplicati-guard
+config_root=/etc/duplicati-backup
+destination=/etc/duplicati-backup/guard
+tool_dir=/usr/local/lib/duplicati-backup
+state_root=/var/lib/duplicati-backup
 unit_dir=/etc/systemd/system
 
 if [ ! -f "$project_dir/configs/guard.json" ]; then
@@ -15,7 +18,7 @@ if [ ! -f "$project_dir/configs/guard.json" ]; then
     exit 1
 fi
 
-for path in "$destination" "$unit_dir/duplicati.service" \
+for path in "$destination" "$tool_dir" "$unit_dir/duplicati.service" \
     "$unit_dir/duplicati-monitor.service" "$unit_dir/duplicati-monitor.timer" \
     "$unit_dir/duplicati-emergency.service"; do
     if [ -e "$path" ] || [ -L "$path" ]; then
@@ -24,12 +27,28 @@ for path in "$destination" "$unit_dir/duplicati.service" \
     fi
 done
 
-mkdir -m 755 "$destination"
-mkdir -m 755 "$destination/configs"
+for path in "$config_root" "$state_root"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        if [ -L "$path" ] || [ ! -d "$path" ] || [ "$(stat -c '%u:%a' "$path")" != "0:700" ]; then
+            echo "Unsafe existing directory: $path" >&2
+            exit 1
+        fi
+    else
+        mkdir -m 700 "$path"
+    fi
+done
+
+mkdir -m 700 "$destination"
+mkdir -m 700 "$destination/configs"
+mkdir -m 755 "$tool_dir"
 install -m 644 "$project_dir/compose.yaml" "$destination/compose.yaml"
 install -m 600 "$project_dir/configs/compose.env" "$destination/configs/compose.env"
 install -m 600 "$project_dir/configs/guard.json" "$destination/configs/guard.json"
-install -m 644 "$project_dir/tools/duplicati_guard.py" "$destination/duplicati_guard.py"
+for tool in duplicati_guard.py duplicati_rotation_api.py rotation_disk.py rotation_external.py \
+    rotation_journal.py rotation_manual.py rotation_source.py inspect_rotation_disk.py \
+    prepare_rotation_disk.py backup_recovery_material.py; do
+    install -m 644 "$project_dir/tools/$tool" "$tool_dir/$tool"
+done
 install -m 644 "$project_dir/configs/duplicati.service" "$unit_dir/duplicati.service"
 install -m 644 "$project_dir/configs/duplicati-monitor.service" "$unit_dir/duplicati-monitor.service"
 install -m 644 "$project_dir/configs/duplicati-monitor.timer" "$unit_dir/duplicati-monitor.timer"

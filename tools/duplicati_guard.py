@@ -12,9 +12,9 @@ import sys
 import uuid
 
 
-ROOT = Path("/etc/duplicati-guard")
-KEY = Path("/etc/duplicati-poc-settings.key")
-LOCK = Path("/run/lock/duplicati-poc-guard.lock")
+ROOT = Path("/etc/duplicati-backup/guard")
+KEY = Path("/etc/duplicati-backup/private/duplicati-settings.key")
+LOCK = Path("/var/lib/duplicati-backup/guard.lock")
 PROJECT = "duplicati-poc"
 MOUNT_SETTINGS = {
     "/data": ("DUPLICATI_DATA_FILESYSTEM_UUID", "DUPLICATI_DATA_FILESYSTEM_ROOT"),

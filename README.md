@@ -5,6 +5,16 @@ application-consistent backup artifacts from remote sources and stores its
 repository on the host's internal backup disk. An experimental manual
 off-site disk rotation runner is included.
 
+The [host path consolidation plan](doc/plans/host-service-paths.md) moves
+configuration to `/etc/duplicati-backup`, installed tools to
+`/usr/local/lib/duplicati-backup` and mutable state to
+`/var/lib/duplicati-backup`. Changes in this checkout are not deployed
+automatically; existing hosts must be migrated and reviewed first.
+On `host-node1` the new guard paths and units have been installed but remain
+inactive and disabled. The migrated rotation configuration still targets the
+old PoC and must be reviewed before use; it does not yet describe the new
+container.
+
 ## External rotation work in progress
 
 The [rotation plan](doc/plans/external-disk-rotation.md) and
@@ -45,9 +55,9 @@ and disabled.
    or incomplete copy needs recovery:
 
    ```sh
-   sudo -A install -d -o root -g root -m 0700 /var/lib/duplicati-backup-rotation
+   sudo -A install -d -o root -g root -m 0700 /var/lib/duplicati-backup/rotation
    sudo -A python3 tools/rotation_manual.py init \
-     --config /etc/duplicati-backup-rotation/rotation.json
+     --config /etc/duplicati-backup/rotation.json
    ```
 
 3. Check the journal, confirm the selected enrolled LUKS UUID and that
@@ -55,9 +65,9 @@ and disabled.
 
    ```sh
    sudo -A python3 tools/rotation_manual.py status \
-     --config /etc/duplicati-backup-rotation/rotation.json
+     --config /etc/duplicati-backup/rotation.json
    sudo -A python3 tools/rotation_manual.py run \
-     --config /etc/duplicati-backup-rotation/rotation.json \
+     --config /etc/duplicati-backup/rotation.json \
      --disk ENROLLED-LUKS-UUID --disposable
    ```
 
@@ -88,7 +98,7 @@ after any pre-existing mapper and mount have been safely resolved:
 
 ```sh
 sudo -A python3 tools/rotation_manual.py recover-external \
-  --config /etc/duplicati-backup-rotation/rotation.json \
+  --config /etc/duplicati-backup/rotation.json \
   --disk ENROLLED-LUKS-UUID
 ```
 
@@ -184,7 +194,7 @@ sudo -A python3 tools/inspect_rotation_disk.py unmount LUKS-UUID /mnt/duplicati-
 sudo -A rmdir /mnt/duplicati-inspect
 ```
 
-By default the helper uses `/etc/duplicati-backup-rotation/rotation.json`;
+By default the helper uses `/etc/duplicati-backup/rotation.json`;
 use `--config` if it is elsewhere. To use the recovery passphrase instead,
 add `--rescue-passphrase` to `mount`. Without the configuration, also supply
 the option when mounting: after unlocking, the helper displays the detected
@@ -314,11 +324,16 @@ during the operation.
 By default all of these are required. Missing inputs, empty required files
 and empty input directories fail:
 
-- `/etc/duplicati-guard/keys/`: all per-disk rotation host-key files.
-- `/etc/duplicati-guard/configs/rotation.json`: disk UUIDs and configuration.
-- `/etc/duplicati-guard/compose.yaml` and
-  `/etc/duplicati-guard/configs/compose.env`: installed Compose snapshot.
-- `/etc/duplicati-poc-settings.key`: the current PoC settings encryption key.
+- `/etc/duplicati-backup/private/rotation/`: all rotation host keys,
+  including every key referenced by the enrolled disks.
+- `/etc/duplicati-backup/rotation.json`: disk UUIDs and configuration.
+- `/etc/duplicati-backup/guard/compose.yaml`,
+  `/etc/duplicati-backup/guard/configs/compose.env` and `guard.json`:
+  the installed Compose snapshot and guard configuration.
+- `/etc/duplicati-backup/private/duplicati-settings.key`: the key selected
+  by the guard, which must match the export's settings-key argument.
+- The CA and rotation journal at the paths specified in rotation.json.
+  An existing source-operation marker is also included.
 
 The rotation configuration and key directory are not installed automatically
 yet, so create them only as part of a reviewed setup. If their locations or
@@ -326,6 +341,11 @@ the settings key name change, provide `--key-dir`, `--rotation-config`,
 `--guard-dir` and/or `--settings-key` as appropriate; see `--help`.
 All paths must be absolute, contain no symbolic links, and inputs cannot
 cross filesystem boundaries. Stop changes to these files during the export.
+The exporter takes the rotation operation lock and validates the journal;
+it fails if the journal is missing or rotation is active. An older journal
+may be stale and is evidence, not permission to resume blindly. Rotating API
+credentials and pending-token markers are deliberately excluded: re-login
+after recovery rather than restoring an old token.
 Add any other required files explicitly, for example securely exported job
 configurations or separately stored credentials:
 
@@ -352,6 +372,9 @@ contain the jobs or schedules; back up the Duplicati state consistently and
 test restoring it. Do not copy a live SQLite database as if it were consistent.
 The Duplicati job passphrases are distinct from the settings key and archive
 passphrase. Keep all recovery copies protected and independently accessible.
+If the former PoC settings database must remain recoverable, also include its
+separately retained key, for example
+`--include /etc/duplicati-backup/private/duplicati-poc-settings.key`.
 Consider separately backing up each LUKS header using a reviewed procedure,
 then include the protected header backups in the archive. Old header backups
 can still permit old credentials to unlock the disk, even after key-slot
@@ -441,7 +464,7 @@ behavior. No host port or UI proxy is configured. The macvlan attachment
 exposes the container's listening services directly on the LAN addresses;
 access restrictions, authentication and TLS must be verified before use.
 
-## Current PoC
+## Previous PoC
 
 On 2026-12-06 the owner approved starting the PoC and temporary HTTP UI
 exposure. Container `duplicati-poc-duplicati-1` was started from deployment
@@ -452,7 +475,7 @@ approved recreating it with the addresses below. HTTP returned 200 from
 2026-12-12 recreation, HTTPS returned 200 at those addresses; the test did
 not validate the certificate, login or network isolation.
 
-A newly generated settings-encryption key is stored on `host-node1` at
+A settings-encryption key was created on `host-node1` at
 `/etc/duplicati-poc-settings.key`, owned by root with mode `0600`. The key
 is also supplied to the container environment and is visible to privileged
 Docker users. Preserve it securely and separately off-site; losing it can
@@ -483,7 +506,7 @@ sudo sh -c '
   umask 077
   key=$(openssl rand -hex 32)
   set -C
-  printf "%s\n" "$key" > /etc/duplicati-poc-settings.key
+  printf "%s\n" "$key" > /etc/duplicati-backup/private/duplicati-settings.key
 '
 ```
 
@@ -517,11 +540,11 @@ service instead:
 ```sh
 sudo sh -c '
   set -eu
-  test -s /etc/duplicati-poc-settings.key || {
+  test -s /etc/duplicati-backup/private/duplicati-settings.key || {
     echo "Settings key missing or empty; do not start Duplicati" >&2
     exit 1
   }
-  DUPLICATI_SETTINGS_ENCRYPTION_KEY=$(cat /etc/duplicati-poc-settings.key)
+  DUPLICATI_SETTINGS_ENCRYPTION_KEY=$(cat /etc/duplicati-backup/private/duplicati-settings.key)
   export DUPLICATI_SETTINGS_ENCRYPTION_KEY
   docker compose --env-file configs/compose.env up -d duplicati
 '
@@ -564,10 +587,11 @@ separately secured new key only for a new independent database.
 
 The install helper snapshots `compose.yaml`, `configs/compose.env` and
 `configs/guard.json` under
-root-owned `/etc/duplicati-guard`; it does not use subsequent checkout
+root-owned `/etc/duplicati-backup/guard`; it does not use subsequent checkout
 edits automatically. Review those files before installation: the privileged
 service trusts the installed Compose configuration. The helper also installs
-the guard and units under `/etc`, reloads systemd, and refuses to overwrite an
+the Python tools under `/usr/local/lib/duplicati-backup`, units under `/etc`,
+reloads systemd, and refuses to overwrite an
 existing installation. If installation fails partway through, inspect and
 remove only the files it created before retrying. It never creates or changes
 the key, enables units or starts containers.
@@ -757,12 +781,12 @@ After separate approval for host writes and Duplicati authentication, use a
 root-owned, mode-0700 directory whose parent path is protected. Verify the
 public CA certificate's identity independently, then install a root-owned
 copy there without overwriting an existing file. For example, with the
-already prepared `/etc/duplicati-backup-rotation/private` directory:
+already prepared `/etc/duplicati-backup/ca` directory:
 
 ```sh
 sudo -A sh -c 'set -eu; umask 077; set -C; cat "$1" > "$2"' _ \
   '/home/nodeadmin/Downloads/Firpo UG Harzweg LAN CA_crt.pem' \
-  /etc/duplicati-backup-rotation/private/duplicati-ca.pem
+  /etc/duplicati-backup/ca/duplicati-ca.pem
 ```
 
 Inspect the directory and target first; do not use this command if the target
@@ -771,8 +795,8 @@ already exists. An authorized operator can then log in interactively:
 ```sh
 sudo -A python3 tools/duplicati_rotation_api.py login \
   --url https://backup.int.harzweg.lan:8200 --connect-ip 172.30.255.13 \
-  --ca-file /etc/duplicati-backup-rotation/private/duplicati-ca.pem \
-  --credentials /etc/duplicati-backup-rotation/private/api-credentials.json
+  --ca-file /etc/duplicati-backup/ca/duplicati-ca.pem \
+  --credentials /var/lib/duplicati-backup/api/api-credentials.json
 ```
 
 The command requires a terminal and a root-owned private directory. The
@@ -785,8 +809,8 @@ With approval, check the API and rotate the refresh token once with:
 ```sh
 sudo -A python3 tools/duplicati_rotation_api.py status \
   --url https://backup.int.harzweg.lan:8200 --connect-ip 172.30.255.13 \
-  --ca-file /etc/duplicati-backup-rotation/private/duplicati-ca.pem \
-  --credentials /etc/duplicati-backup-rotation/private/api-credentials.json
+  --ca-file /etc/duplicati-backup/ca/duplicati-ca.pem \
+  --credentials /var/lib/duplicati-backup/api/api-credentials.json
 ```
 
 The output reports `program_state` and whether queued/active work is absent;
