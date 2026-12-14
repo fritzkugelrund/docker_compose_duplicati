@@ -14,8 +14,9 @@ import uuid
 
 from duplicati_rotation_api import DuplicatiAPI, RotationAPIError
 from rotation_disk import RotationDiskError, _private_file, mounted_disk
-from rotation_external import ExternalCopy, ExternalCopyError
+from rotation_external import CURRENT, DIRTY, PREVIOUS, REPLACEMENT, ExternalCopy, ExternalCopyError
 from rotation_journal import JournalError, RotationJournal
+from rotation_disk_journal import DiskJournal, DiskJournalError, TrackedJournal
 from rotation_source import RotationSourceError, SourceSnapshot
 
 
@@ -78,14 +79,19 @@ def load_config(path):
             _path(api[field], field)
         if not isinstance(api["url"], str) or not isinstance(api["connect_ip"], str):
             raise ManualRotationError("Invalid API address configuration")
-        seen = {"luks_uuid": set(), "filesystem_uuid": set(), "subvolume_uuid": set(), "key_file": set()}
+        seen = {"luks_uuid": set(), "filesystem_uuid": set(), "subvolume_uuid": set(), "key_file": set(),
+                "journal_subvolume_uuid": set()}
         for disk in disks:
             if not isinstance(disk, dict):
                 raise ManualRotationError("Invalid disk enrollment")
             for field in ("luks_uuid", "filesystem_uuid", "subvolume_uuid"):
                 _uuid(disk[field], field)
+            if "journal_subvolume_uuid" in disk:
+                _uuid(disk["journal_subvolume_uuid"], "journal_subvolume_uuid")
             _path(disk["key_file"], "key_file")
             for field, values in seen.items():
+                if field == "journal_subvolume_uuid" and field not in disk:
+                    continue
                 if disk[field] in values:
                     raise ManualRotationError(f"Duplicate enrolled {field}")
                 values.add(disk[field])
@@ -133,6 +139,22 @@ def _disk(config, selected):
     return matches[0]
 
 
+def finish_disk_journal(journal, disk_journal, record, outcome):
+    state = journal.status()
+    if state["transaction"] is not None:
+        raise DiskJournalError("External transaction remains unresolved")
+    disk = disk_journal.disk
+    current = disk.inspect(CURRENT)
+    enrolled = disk_journal.enrollment
+    authorized = state["disks"].get(enrolled["luks_uuid"])
+    expected = authorized["current"] if authorized is not None else enrolled["subvolume_uuid"]
+    if current is None or current.readonly or current.uuid != expected:
+        raise DiskJournalError("Cannot finish disk journal: current subvolume is not authorized")
+    if any(disk.inspect(name) is not None for name in (PREVIOUS, REPLACEMENT, DIRTY)):
+        raise DiskJournalError("Cannot finish disk journal: external cleanup remains incomplete")
+    disk_journal.finish(record, state, outcome, current.uuid)
+
+
 def execute(config, command, selected=None, confirm_root_mirror=False):
     state_path = Path(config["state_directory"])
     journal = RotationJournal(state_path)
@@ -157,6 +179,8 @@ def execute(config, command, selected=None, confirm_root_mirror=False):
         if command == "run":
             if config["source"]["repository"] == "/" and not confirm_root_mirror:
                 raise ManualRotationError("Root-source mirror requires --confirm-root-mirror")
+            if "journal_subvolume_uuid" not in record:
+                raise ManualRotationError("Disk has no enrolled journal subvolume; use a newly prepared disk")
             if state["transaction"] is not None:
                 raise ManualRotationError("An external transaction requires recovery first")
             if selected in state["holds"]:
@@ -169,17 +193,53 @@ def execute(config, command, selected=None, confirm_root_mirror=False):
         elif state["transaction"] is None or state["transaction"]["disk"] != selected:
             raise ManualRotationError("The selected disk has no external transaction to recover")
         with mounted_disk(record, config["external_mount"]) as disk:
-            copy = ExternalCopy(journal, disk)
             if command == "recover-external":
+                if "journal_subvolume_uuid" not in record:
+                    ExternalCopy(journal, disk).recover(selected)
+                    print("External transaction recovered; disk cleanup follows.")
+                    return
+                disk_journal = DiskJournal(disk, record)
+                disk_state = disk_journal.read()
+                if disk_state["status"] != "in-progress":
+                    raise ManualRotationError("Disk journal does not show the unresolved transaction; investigate")
+                outcome = "succeeded" if state["transaction"]["phase"] == "committed" else "failed"
+                copy = ExternalCopy(TrackedJournal(journal, disk_journal, disk_state), disk)
                 copy.recover(selected)
+                finish_disk_journal(journal, disk_journal, disk_state, outcome)
                 print("External transaction recovered; disk cleanup follows.")
                 return
+            disk_journal = DiskJournal(disk, record)
+            current = disk.inspect(CURRENT)
+            disk_state = disk_journal.read()
+            if current is None or current.readonly or disk_state["current"] != current.uuid:
+                raise ManualRotationError("Disk journal and current subvolume do not match")
+            if disk_state["status"] == "in-progress":
+                raise ManualRotationError("Disk journal reports an unresolved rotation; investigate first")
             source = SourceSnapshot(config["source"], api, state_path)
             with source.capture() as repository:
                 logging.info("Copying the source snapshot to the external disk")
                 excluded = repository.name if config["source"]["repository"] == "/" else None
-                copy.copy(selected, record["filesystem_uuid"], record["subvolume_uuid"], repository,
-                          exclude=excluded)
+                current = disk.inspect(CURRENT)
+                if current is None or current.readonly:
+                    raise ManualRotationError("External current subvolume is missing or read-only")
+                disk_state = disk_journal.start(journal.status(), current.uuid)
+                tracked = TrackedJournal(journal, disk_journal, disk_state)
+                copy = ExternalCopy(tracked, disk)
+                try:
+                    copy.copy(selected, record["filesystem_uuid"], record["subvolume_uuid"], repository,
+                              exclude=excluded)
+                except (ExternalCopyError, JournalError) as exc:
+                    try:
+                        failure_state = journal.status()
+                        if failure_state["transaction"] is None:
+                            outcome = "succeeded" if tracked.committed else "failed"
+                            finish_disk_journal(journal, disk_journal, disk_state, outcome)
+                        else:
+                            disk_journal.note_failure(disk_state, failure_state)
+                    except (ExternalCopyError, JournalError) as status_error:
+                        raise ManualRotationError(f"{exc}; disk journal finalization failed: {status_error}") from exc
+                    raise
+                finish_disk_journal(journal, disk_journal, disk_state, "succeeded")
         print("Copy completed and disk was unmounted and locked; verify restores separately.")
 
 

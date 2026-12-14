@@ -11,6 +11,7 @@ from typing import NamedTuple
 import uuid
 
 from rotation_journal import JournalError
+from rotation_disk_journal import SUBVOLUME as JOURNAL_SUBVOLUME
 
 
 CURRENT = "current"
@@ -98,7 +99,7 @@ class BtrfsExternal:
             raise ExternalCopyError(f"Cannot verify external mount: {exc}") from exc
 
     def _path(self, name):
-        if name not in NAMES:
+        if name not in (*NAMES, JOURNAL_SUBVOLUME):
             raise ExternalCopyError("Invalid external subvolume name")
         return self.mount / name
 

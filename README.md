@@ -112,7 +112,9 @@ from the service. It requires root, an interactive terminal, an explicitly
 selected whole disk, and exact path confirmation before formatting.
 It creates a separate random host key and prompts for an independent LUKS
 recovery passphrase, then creates a Btrfs `current` subvolume and records the
-LUKS, filesystem and subvolume UUIDs in a JSON configuration. It retains the
+LUKS, filesystem and subvolume UUIDs in a JSON configuration. Newly prepared
+disks also have a separate `journal` subvolume, whose UUID is enrolled.
+It retains the
 host key if preparation fails; inspect the disk before retrying.
 Formatting destroys all data and the partition table on the entire disk.
 
@@ -125,14 +127,18 @@ External disk / LUKS2 container          (e.g. /dev/sdX; LUKS UUID)
 └── Unlocked device-mapper device
     └── Btrfs filesystem                (filesystem UUID)
         └── Top-level subvolume         (ID 5, created with the filesystem)
-            └── current                 (Btrfs subvolume with its own UUID)
+            ├── current                 (repository subvolume with its own UUID)
+            └── journal                 (journal subvolume with its own UUID)
+                └── status.json         (rotation status and host-journal snapshot)
 ```
 
 The helper formats the selected whole disk as LUKS2, creates the Btrfs
-filesystem **inside the unlocked container**, and creates `current` under
-its top-level subvolume. `current` is a Btrfs subvolume, **not another
-partition**; it is intended to hold the external Duplicati repository. The
-helper mounts the filesystem temporarily to create the subvolume, then
+filesystem **inside the unlocked container**, and creates `current` and
+`journal` under its top-level subvolume. Both are Btrfs subvolumes, **not
+additional partitions**: `current` holds the external Duplicati repository,
+while `journal` holds rotation status and a host-journal snapshot outside
+the repository mirror. The helper mounts the filesystem temporarily to create
+the subvolumes, then
 unmounts and closes it. It does not set up a permanent mount or perform a
 backup.
 
@@ -172,6 +178,37 @@ unlocking with the recovery passphrase. If preparation fails, do not assume
 the disk is unchanged or rerun blindly: the helper reports the retained
 key location for investigation. The example schedule is not active.
 
+New rotation runs require an enrolled `journal_subvolume_uuid`. Older
+enrolled disks without it remain available for inspection and recovery of an
+already-started transaction, but cannot start a new rotation. They are not
+silently modified or reformatted. Prepare new disposable disks with the
+updated helper; **never rerun the destructive preparation helper on a disk
+whose data must be retained**. A non-destructive upgrade for older disks is
+not implemented.
+
+The `journal/status.json` file contains UTC start/finish times, the latest
+outcome, the last successful completion time, disk/subvolume identities, and
+a host-journal snapshot. An `in-progress` record is flushed before modifying
+`current/` and updated as the runner advances its host journal. A successful
+record means the external copy was committed and its rollback artifacts
+cleaned up—not that unmount, source cleanup, or a Duplicati restore succeeded.
+On a copy failure, `failed` is recorded after verified rollback or cleanup;
+the previous successful timestamp is retained. If the error is known but
+recovery is unresolved, an `in-progress` record also has `failed_at` and
+`recovery: unresolved`, provided the disk remains writable. An interrupted
+or unresolved run stays `in-progress` until recovery or investigation. If the disk or a
+journal write fails, even a visible final record may not be durable. Failures
+before the external copy begins, such as a source snapshot failure, do not
+necessarily produce a new disk-journal entry.
+
+The disk record is not an authoritative replacement for the host journal:
+they are written on different filesystems and can disagree after interruption.
+Never blindly copy the embedded host snapshot into live state. If the host
+journal has no transaction but the disk still reports `in-progress`,
+`recover-external` cannot resolve it automatically; investigate before any
+further copy or restore. Continue backing up the separate recovery material.
+See the [disk-journal design](doc/design/rotation-disk-journal.md).
+
 ### Read-only disk inspection
 
 The [inspection helper](tools/inspect_rotation_disk.py) lists disks and mounts
@@ -190,6 +227,7 @@ python3 tools/inspect_rotation_disk.py list
 sudo -A mkdir -m 700 /mnt/duplicati-inspect
 sudo -A python3 tools/inspect_rotation_disk.py mount LUKS-UUID /mnt/duplicati-inspect
 sudo -A ls -la /mnt/duplicati-inspect/current
+sudo -A cat /mnt/duplicati-inspect/journal/status.json  # newly prepared disks
 sudo -A python3 tools/inspect_rotation_disk.py unmount LUKS-UUID /mnt/duplicati-inspect
 sudo -A rmdir /mnt/duplicati-inspect
 ```
@@ -222,6 +260,92 @@ Stop on errors and inspect the mount and mapping before retrying or removing
 the disk. The helper deliberately leaves ambiguous mappings for
 investigation. Viewing repository files does not establish that Duplicati can
 restore their contents; test a separate restore.
+
+### Copy a rotation disk back and import a backup
+
+The experimental `restore` action copies the inspected disk's `current/`
+contents into the repository host bind configured by the Duplicati guard.
+It requires the complete, valid rotation configuration (including the disk
+enrollment), the protected rotation state directory, and the guard
+configuration. Mounting without configuration as described above is possible,
+but **copy-back is not**; recover and review the configurations first.
+It takes the rotation operation lock, refuses known unfinished transactions
+and source-operation markers, and does not change the journal.
+See the [copy-back design](doc/design/rotation-restore.md).
+
+Beforehand independently verify the disk, inspect `current/`, and check the
+journal and its recovery history. Do not run rotation, change mounts, or
+disconnect the disk. Duplicati may remain running, but pause scheduling and
+ensure no job or other writer accesses the selected destination until copying
+is finished; this tool cannot enforce that. The destination must already exist
+under the guard's configured host bind, with trusted root-owned parents.
+For disks enrolled with a journal subvolume, copy-back also checks its identity
+and refuses an incomplete or never-successful on-disk record, even when the
+host-journal override is selected. Legacy disks have no such check.
+
+With the inspection disk already mounted as above, from the reviewed checkout:
+
+```sh
+sudo -A python3 tools/inspect_rotation_disk.py restore LUKS-UUID /mnt/duplicati-inspect
+```
+
+By default this copies into the configured bind root. To use an **existing**
+subdirectory, add `--destination /absolute/host/path/inside/the/bind`.
+Add `--config /path/to/rotation.json` if needed. The helper displays the
+configured host bind, the chosen destination, its corresponding container
+path below `/backup-repositories`, and every `COPY` and `SKIP`; approve only
+after checking them. Existing top-level entries are skipped in their entirety,
+not merged or overwritten. If the destination already has root-level files,
+all incoming root-level files are skipped as a group. Review skipped entries:
+they have not been restored by this operation.
+
+If the journal is missing or its disk record does not match, investigate
+independently first. Only after comparing the disk identity and displayed
+filesystem and `current` subvolume UUIDs against trusted recovery records,
+you may repeat with `--allow-unverified-state` and explicitly type
+`UNVERIFIED` at the extra prompt. A UUID read from the disk cannot prove
+its identity or that the copy is complete, and a stale journal may appear
+valid. The override does not accept a corrupt journal, an unfinished
+transaction or a source-operation marker and does not recreate the journal.
+Restore-copy approval remains a separate prompt.
+
+On failure or interruption, **do not import or use partial results**. Some
+top-level entries, including individual root-level files, may already have
+been published. Inspect the destination and the retained
+`.duplicati-restore-*` directory before deciding how to recover; a subsequent
+run refuses unresolved staging. Do not delete it blindly. After a successful
+copy and inspection, unmount the disk with the inspection helper.
+
+To recover a Duplicati backup job:
+
+1. Keep scheduling paused until recovery is complete. In the Duplicati UI,
+   select **Add backup → Import from target**, choose **Local filesystem**,
+   and select the copied repository's **container path**, which may differ
+   from its old location. Enter the backup encryption passphrase, select the
+   stored backup configuration and choose **Import metadata**. Review and
+   adjust the configuration before saving. Import from target depends on a
+   stored task configuration; it may be absent, for example when task
+   configuration storage was disabled or for an unencrypted backup using the
+   default setting. In that case recover or recreate the configuration by
+   another supported method. Imported metadata is not the local job database.
+2. Saving may trigger a scheduled backup automatically, potentially before
+   recovery is complete. Check the destination, sources and credentials.
+   The observed automatic run failed in this recovery scenario; failure is
+   not inevitable. For a missing or inconsistent local database, open the
+   backup's three-dot menu → **Database** → **Create new (delete and
+   repair)**. Rebuilding can take a long time and discards local logs; do not
+   use it blindly for unrelated errors.
+3. Re-enter secrets that were not included in the exported configuration,
+   such as SSH source credentials, by editing the backup. Confirm that old
+   versions are available, review scheduling, and run a backup when ready.
+   Independently restore sample files and verify their contents; seeing
+   versions or completing a backup does not prove a restore works. Never let
+   two Duplicati installations write to the same repository concurrently.
+
+Duplicati references: [import and export configurations](https://docs.duplicati.com/configuration-and-management/import-and-export-backup-configurations),
+[migrating to a new machine](https://docs.duplicati.com/configuration-and-management/migrating-duplicati-to-a-new-machine),
+[local database](https://docs.duplicati.com/database-and-storage/the-local-database),
+and [restoring files](https://docs.duplicati.com/getting-started/restoring-files).
 
 ### Optional external-disk standby
 

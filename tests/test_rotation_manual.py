@@ -346,7 +346,8 @@ class RotationManualTests(unittest.TestCase):
         config = json.loads((TOOLS.parent / "configs/rotation.json.example").read_text())
         config["source"]["repository"] = "poc"
         config["disks"] = [{"luks_uuid": LUKS, "filesystem_uuid": FILESYSTEM,
-                            "subvolume_uuid": SOURCE, "key_file": "/private/key"}]
+                            "subvolume_uuid": SOURCE, "journal_subvolume_uuid": SNAPSHOT,
+                            "key_file": "/private/key"}]
         return config
 
     def test_configuration_rejects_duplicate_enrollment(self):
@@ -385,9 +386,15 @@ class RotationManualTests(unittest.TestCase):
         source = MagicMock()
         source.capture.return_value = nullcontext(snapshot)
         copier = MagicMock()
+        disk = MagicMock()
+        disk.inspect.return_value = SimpleNamespace(uuid=SOURCE, readonly=False)
+        disk_journal = MagicMock()
+        disk_journal.read.return_value = {"current": SOURCE, "status": "never-run"}
         with patch.object(manual, "operation_lock", return_value=nullcontext()), \
                 patch.object(manual, "RotationJournal", return_value=state), \
-                patch.object(manual, "mounted_disk", return_value=nullcontext("disk")), \
+                patch.object(manual, "mounted_disk", return_value=nullcontext(disk)), \
+                patch.object(manual, "DiskJournal", return_value=disk_journal), \
+                patch.object(manual, "finish_disk_journal"), \
                 patch.object(manual, "DuplicatiAPI"), \
                 patch.object(manual, "SourceSnapshot", return_value=source), \
                 patch.object(manual, "ExternalCopy", return_value=copier), \
@@ -420,6 +427,10 @@ class RotationManualTests(unittest.TestCase):
         events = []
         state = MagicMock()
         state.status.return_value = {"transaction": None, "holds": []}
+        disk = MagicMock()
+        disk.inspect.return_value = SimpleNamespace(uuid=SOURCE, readonly=False)
+        disk_journal = MagicMock()
+        disk_journal.read.return_value = {"current": SOURCE, "status": "never-run"}
 
         @contextmanager
         def lock(_):
@@ -429,7 +440,7 @@ class RotationManualTests(unittest.TestCase):
         @contextmanager
         def mounted(*_):
             events.append("mount")
-            yield "disk"
+            yield disk
             events.append("unmount")
 
         @contextmanager
@@ -445,6 +456,8 @@ class RotationManualTests(unittest.TestCase):
         with patch.object(manual, "operation_lock", lock), \
                 patch.object(manual, "RotationJournal", return_value=state), \
                 patch.object(manual, "mounted_disk", mounted), \
+                patch.object(manual, "DiskJournal", return_value=disk_journal), \
+                patch.object(manual, "finish_disk_journal"), \
                 patch.object(manual, "DuplicatiAPI"), \
                 patch.object(manual, "SourceSnapshot", return_value=source), \
                 patch.object(manual, "ExternalCopy", return_value=copier), \
@@ -453,6 +466,51 @@ class RotationManualTests(unittest.TestCase):
             manual.execute(config, "run", LUKS)
         self.assertEqual(events, ["lock", "mount", "snapshot", "copy", "snapshot cleanup", "unmount"])
         self.assertIn("unmounted and locked", output.getvalue())
+
+    def test_copy_failure_records_failure_only_after_resolved_cleanup(self):
+        config = self.example()
+        state = MagicMock()
+        state.status.return_value = {"transaction": None, "holds": []}
+        disk = MagicMock()
+        disk.inspect.return_value = SimpleNamespace(uuid=SOURCE, readonly=False)
+        disk_journal = MagicMock()
+        disk_journal.read.return_value = {"current": SOURCE, "status": "never-run"}
+        source = MagicMock()
+        source.capture.return_value = nullcontext(Path("/snapshot/poc"))
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                def factory(tracked, _disk):
+                    copier = MagicMock()
+                    def fail(*_args, **_kwargs):
+                        tracked.committed = committed
+                        raise manual.ExternalCopyError("copy failed")
+                    copier.copy.side_effect = fail
+                    return copier
+
+                with patch.object(manual, "operation_lock", return_value=nullcontext()), \
+                        patch.object(manual, "RotationJournal", return_value=state), \
+                        patch.object(manual, "mounted_disk", return_value=nullcontext(disk)), \
+                        patch.object(manual, "DiskJournal", return_value=disk_journal), \
+                        patch.object(manual, "finish_disk_journal") as finish, \
+                        patch.object(manual, "DuplicatiAPI"), \
+                        patch.object(manual, "SourceSnapshot", return_value=source), \
+                        patch.object(manual, "ExternalCopy", side_effect=factory), \
+                        patch.object(manual.os.path, "lexists", return_value=False):
+                    with self.assertRaisesRegex(manual.ExternalCopyError, "copy failed"):
+                        manual.execute(config, "run", LUKS)
+                    self.assertEqual(finish.call_args.args[-1], "succeeded" if committed else "failed")
+
+    def test_old_disk_cannot_start_new_rotation_without_journal(self):
+        config = self.example()
+        del config["disks"][0]["journal_subvolume_uuid"]
+        state = MagicMock()
+        state.status.return_value = {"transaction": None, "holds": []}
+        with patch.object(manual, "operation_lock", return_value=nullcontext()), \
+                patch.object(manual, "RotationJournal", return_value=state), \
+                patch.object(manual, "mounted_disk") as mounted:
+            with self.assertRaisesRegex(manual.ManualRotationError, "no enrolled journal"):
+                manual.execute(config, "run", LUKS)
+            mounted.assert_not_called()
 
     def test_external_recovery_rejects_wrong_disk_before_mounting(self):
         config = self.example()
@@ -470,6 +528,27 @@ class RotationManualTests(unittest.TestCase):
                 manual.execute(config, "recover-external", LUKS)
             mounted.assert_not_called()
 
+    def test_external_recovery_finalizes_disk_record_for_each_outcome(self):
+        config = self.example()
+        disk = MagicMock()
+        disk_journal = MagicMock()
+        disk_journal.read.return_value = {"status": "in-progress"}
+        for phase, outcome in (("committed", "succeeded"), ("rollback-intent", "failed")):
+            with self.subTest(phase=phase):
+                state = MagicMock()
+                state.status.return_value = {"transaction": {"disk": LUKS, "phase": phase}, "holds": []}
+                copier = MagicMock()
+                with patch.object(manual, "operation_lock", return_value=nullcontext()), \
+                        patch.object(manual, "RotationJournal", return_value=state), \
+                        patch.object(manual, "mounted_disk", return_value=nullcontext(disk)), \
+                        patch.object(manual, "DiskJournal", return_value=disk_journal), \
+                        patch.object(manual, "ExternalCopy", return_value=copier), \
+                        patch.object(manual, "finish_disk_journal") as finish, \
+                        patch("sys.stdout", new_callable=io.StringIO):
+                    manual.execute(config, "recover-external", LUKS)
+                    copier.recover.assert_called_once_with(LUKS)
+                    self.assertEqual(finish.call_args.args[-1], outcome)
+
     def test_operation_lock_rejects_a_second_runner(self):
         metadata = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)
         lock_metadata = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=0, st_nlink=1)
@@ -485,6 +564,10 @@ class RotationManualTests(unittest.TestCase):
         config = self.example()
         state = MagicMock()
         state.status.return_value = {"transaction": None, "holds": []}
+        disk = MagicMock()
+        disk.inspect.return_value = SimpleNamespace(uuid=SOURCE, readonly=False)
+        disk_journal = MagicMock()
+        disk_journal.read.return_value = {"current": SOURCE, "status": "never-run"}
 
         @contextmanager
         def lock(_):
@@ -492,7 +575,7 @@ class RotationManualTests(unittest.TestCase):
 
         @contextmanager
         def mounted(*_):
-            yield "disk"
+            yield disk
             raise disk_module.RotationDiskError("unmount failed")
 
         @contextmanager
@@ -504,6 +587,8 @@ class RotationManualTests(unittest.TestCase):
         with patch.object(manual, "operation_lock", lock), \
                 patch.object(manual, "RotationJournal", return_value=state), \
                 patch.object(manual, "mounted_disk", mounted), \
+                patch.object(manual, "DiskJournal", return_value=disk_journal), \
+                patch.object(manual, "finish_disk_journal"), \
                 patch.object(manual, "DuplicatiAPI"), \
                 patch.object(manual, "SourceSnapshot", return_value=source), \
                 patch.object(manual, "ExternalCopy"), \

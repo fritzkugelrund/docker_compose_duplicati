@@ -13,6 +13,8 @@ import sys
 import tempfile
 import uuid
 
+from rotation_disk_journal import DiskJournalError, SUBVOLUME, initialize
+
 
 class PreparationError(Exception):
     pass
@@ -179,6 +181,12 @@ def prepare(disk, config_path, key_dir):
             current = Path(directory) / "current"
             run(["btrfs", "subvolume", "create", str(current)])
             current_uuid = subvolume_uuid(current)
+            journal = Path(directory) / SUBVOLUME
+            run(["btrfs", "subvolume", "create", str(journal)])
+            journal.chmod(0o700)
+            journal_uuid = subvolume_uuid(journal)
+            initialize(journal, luks_uuid, fs_uuid, journal_uuid, current_uuid)
+            run(["btrfs", "filesystem", "sync", directory])
         finally:
             if mounted:
                 run(["umount", directory])
@@ -190,10 +198,11 @@ def prepare(disk, config_path, key_dir):
             "luks_uuid": luks_uuid,
             "filesystem_uuid": fs_uuid,
             "subvolume_uuid": current_uuid,
+            "journal_subvolume_uuid": journal_uuid,
             "key_file": str(key_path),
         })
         write_config(config_path, config)
-    except (PreparationError, OSError, KeyboardInterrupt) as exc:
+    except (PreparationError, DiskJournalError, OSError, KeyboardInterrupt) as exc:
         raise PreparationError(
             f"{exc}. Preparation may be incomplete; key retained at {key_path}. Inspect the disk before retrying"
         ) from exc
@@ -214,13 +223,14 @@ Storage layout created by this prototype:
       unlocked device-mapper device
         Btrfs filesystem and its top-level subvolume (ID 5)
           current/  Btrfs subvolume for the external backup repository
+          journal/  Btrfs subvolume for rotation status and journal snapshots
 
 The helper does not create partitions and refuses partitions and disks with
 partitions or other dependent devices. It refuses mounted disks, swap and disks
 without an observable serial number or WWN. Verify the identity independently.
 It creates a per-disk host key, prompts for a separate recovery passphrase,
 temporarily mounts the filesystem, and records the LUKS, filesystem and
-current-subvolume UUIDs in the configuration.
+current- and journal-subvolume UUIDs in the configuration.
 
 The rotation service is not implemented. Use this prototype only with
 disposable test disks; do not rely on it for production backups.""",

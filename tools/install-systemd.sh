@@ -45,7 +45,7 @@ install -m 644 "$project_dir/compose.yaml" "$destination/compose.yaml"
 install -m 600 "$project_dir/configs/compose.env" "$destination/configs/compose.env"
 install -m 600 "$project_dir/configs/guard.json" "$destination/configs/guard.json"
 for tool in duplicati_guard.py duplicati_rotation_api.py rotation_disk.py rotation_external.py \
-    rotation_journal.py rotation_manual.py rotation_source.py inspect_rotation_disk.py \
+    rotation_journal.py rotation_disk_journal.py rotation_manual.py rotation_source.py inspect_rotation_disk.py \
     prepare_rotation_disk.py backup_recovery_material.py; do
     install -m 644 "$project_dir/tools/$tool" "$tool_dir/$tool"
 done

@@ -6,6 +6,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -275,6 +276,242 @@ class CliTests(unittest.TestCase):
                 patch.object(inspection, "run", return_value="devices\n") as run:
             self.assertEqual(inspection.main(), 0)
             run.assert_called_once_with(["lsblk", "-o", "NAME,SERIAL,FSTYPE,UUID,MOUNTPOINTS"])
+
+
+class RestoreTests(unittest.TestCase):
+    def test_disk_journal_blocks_unfinished_or_unrecognized_copies(self):
+        enrollment = {"luks_uuid": LUKS, "filesystem_uuid": FS, "journal_subvolume_uuid": LUKS}
+        host = {"transaction": None, "disks": {LUKS: {"filesystem": FS, "current": FS}}}
+        record = {"disk": LUKS, "filesystem": FS, "journal_subvolume": LUKS, "current": FS,
+                  "status": "succeeded", "last_success_at": "2026-01-01T00:00:00+00:00",
+                  "host_journal": host}
+        with patch.object(inspection, "_subvolume", return_value=(LUKS, "-", False)), \
+                patch.object(inspection, "read_record", return_value=record):
+            inspection.verify_disk_journal(TARGET, enrollment, FS)
+            for status in ("in-progress", "never-run"):
+                with self.subTest(status=status):
+                    record["status"] = status
+                    with self.assertRaisesRegex(inspection.InspectionError, "completed copy"):
+                        inspection.verify_disk_journal(TARGET, enrollment, FS)
+            record["status"] = "failed"
+            record["last_success_at"] = None
+            with self.assertRaisesRegex(inspection.InspectionError, "completed copy"):
+                inspection.verify_disk_journal(TARGET, enrollment, FS)
+            record["last_success_at"] = "2026-01-01T00:00:00+00:00"
+            host["disks"] = {}
+            with self.assertRaisesRegex(inspection.InspectionError, "snapshot"):
+                inspection.verify_disk_journal(TARGET, enrollment, FS)
+
+    def test_existing_top_level_directories_are_skipped_not_merged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, destination = root / "source", root / "destination"
+            source.mkdir()
+            destination.mkdir()
+            (source / "existing").mkdir()
+            (source / "existing" / "new-job").mkdir()
+            (source / "new").mkdir()
+            (destination / "existing").mkdir()
+            with patch.object(inspection, "_reject_nested"):
+                copied, skipped = inspection.plan_restore(source, destination)
+            self.assertEqual(copied, ["new"])
+            self.assertEqual(skipped, ["existing"])
+            self.assertFalse((destination / "existing" / "new-job").exists())
+
+    def test_root_files_are_skipped_together_if_destination_has_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, destination = root / "source", root / "destination"
+            source.mkdir()
+            destination.mkdir()
+            (source / "block-a").write_text("a")
+            (source / "block-b").write_text("b")
+            (destination / "another-block").write_text("existing")
+            with patch.object(inspection, "_reject_nested"):
+                copied, skipped = inspection.plan_restore(source, destination)
+            self.assertEqual(copied, [])
+            self.assertEqual(skipped, ["block-a", "block-b"])
+
+    def test_source_links_and_unresolved_staging_fail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, destination = root / "source", root / "destination"
+            source.mkdir()
+            destination.mkdir()
+            (source / "item").symlink_to("/etc")
+            with patch.object(inspection, "_reject_nested"):
+                with self.assertRaisesRegex(inspection.InspectionError, "symlink or special"):
+                    inspection.plan_restore(source, destination)
+                (source / "item").unlink()
+                (source / "job").mkdir()
+                (destination / ".duplicati-restore-pending").mkdir()
+                with self.assertRaisesRegex(inspection.InspectionError, "Unresolved restore staging"):
+                    inspection.plan_restore(source, destination)
+
+    def test_confirmation_requires_explicit_approval(self):
+        with patch.object(inspection.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", return_value="no"):
+            with self.assertRaisesRegex(inspection.InspectionError, "declined"):
+                inspection.confirm_restore(Path("/source"), Path("/backup"), Path("/backup"), ["new"], [])
+
+    def test_real_copy_preserves_existing_and_publishes_new_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, destination = root / "source", root / "destination"
+            source.mkdir()
+            destination.mkdir()
+            (source / "new").mkdir()
+            (source / "new" / "file").write_text("backup data")
+            (destination / "existing").mkdir()
+            (destination / "existing" / "file").write_text("unchanged")
+            actual_run = inspection.run
+
+            def run(command):
+                if command[0] == "btrfs":
+                    return ""
+                return actual_run(command)
+
+            with patch.object(inspection, "run", side_effect=run):
+                inspection.copy_entries(source, destination, ["new"], lambda: None)
+            self.assertEqual((destination / "new" / "file").read_text(), "backup data")
+            self.assertEqual((destination / "existing" / "file").read_text(), "unchanged")
+            self.assertFalse(any(path.name.startswith(inspection.STAGING_PREFIX) for path in destination.iterdir()))
+
+    def test_copy_race_never_replaces_existing_and_leaves_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, destination = root / "source", root / "destination"
+            source.mkdir()
+            destination.mkdir()
+            (source / "job").mkdir()
+            (source / "job" / "file").write_text("source")
+            actual_run = inspection.run
+
+            def run(command):
+                result = actual_run(command)
+                (destination / "job").mkdir()
+                (destination / "job" / "file").write_text("concurrent")
+                return result
+
+            with patch.object(inspection, "run", side_effect=run):
+                with self.assertRaisesRegex(inspection.InspectionError, "retained staging"):
+                    inspection.copy_entries(source, destination, ["job"], lambda: None)
+            self.assertEqual((destination / "job" / "file").read_text(), "concurrent")
+            with patch.object(inspection, "_reject_nested"):
+                with self.assertRaisesRegex(inspection.InspectionError, "Unresolved restore staging"):
+                    inspection.plan_restore(source, destination)
+
+    def test_partial_copy_keeps_staging_and_reports_published_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, destination = root / "source", root / "destination"
+            source.mkdir()
+            destination.mkdir()
+            for name in ("first", "second"):
+                (source / name).write_text(name)
+            verify = unittest.mock.Mock(side_effect=[None, None, inspection.JournalError("changed")])
+            with self.assertRaisesRegex(inspection.InspectionError, "some entries may already be published"):
+                inspection.copy_entries(source, destination, ["first", "second"], verify)
+            self.assertEqual((destination / "first").read_text(), "first")
+            self.assertFalse((destination / "second").exists())
+            self.assertTrue(any(path.name.startswith(inspection.STAGING_PREFIX) for path in destination.iterdir()))
+
+    def test_unfinished_transaction_refuses_before_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "rotation.json").write_text("{}")
+            config = {"disks": [{"luks_uuid": LUKS, "filesystem_uuid": FS}], "state_directory": str(state)}
+            journal = {"transaction": {"disk": LUKS}, "disks": {}}
+            with patch.object(inspection, "load_config", return_value=config), \
+                    patch.object(inspection, "operation_lock", return_value=nullcontext()), \
+                    patch.object(inspection, "RotationJournal") as rotation, \
+                    patch.object(inspection, "copy_entries") as copy:
+                rotation.return_value.status.return_value = journal
+                with self.assertRaisesRegex(inspection.InspectionError, "Unresolved rotation"):
+                    inspection.restore_disk(LUKS, TARGET, Path("/config"), None, True)
+                copy.assert_not_called()
+
+    def test_unrecognized_or_missing_journal_requires_explicit_override(self):
+        for state_kind in ("missing", "unrecognized", "different_current"):
+            with self.subTest(state_kind=state_kind), tempfile.TemporaryDirectory() as directory:
+                state = Path(directory)
+                if state_kind != "missing":
+                    (state / "rotation.json").write_text("{}")
+                config = {"disks": [{"luks_uuid": LUKS, "filesystem_uuid": FS}], "state_directory": str(state)}
+                mounts = {"/backup-repositories": ("/backup", FS, "/backup"), "/data": ("/data", FS, "/data")}
+                with patch.object(inspection, "load_config", return_value=config), \
+                        patch.object(inspection, "operation_lock", return_value=nullcontext()), \
+                        patch.object(inspection, "RotationJournal") as rotation, \
+                        patch.object(inspection.guard, "load_guard_configuration"), \
+                        patch.object(inspection.guard, "check_configuration", return_value=mounts), \
+                        patch.object(inspection.guard, "check_mounts"), \
+                        patch.object(inspection.guard, "running_containers", return_value=[]), \
+                        patch.object(inspection.guard, "check_containers"), \
+                        patch.object(inspection, "trusted_directory"), \
+                        patch.object(inspection, "reject_nested_mounts"), \
+                        patch.object(inspection, "verify_mapping", return_value=(42, FS)), \
+                        patch.object(inspection, "verify_mount"), \
+                        patch.object(inspection, "_subvolume", return_value=(FS, "-", False)), \
+                        patch.object(inspection, "confirm_unverified_state") as confirm_unverified, \
+                        patch.object(inspection, "plan_restore", return_value=(["job"], [])), \
+                        patch.object(inspection, "confirm_restore"), \
+                        patch.object(inspection, "copy_entries") as copy:
+                    disks = ({LUKS: {"filesystem": FS, "current": LUKS}}
+                             if state_kind == "different_current" else {})
+                    rotation.return_value.status.return_value = {"transaction": None, "disks": disks}
+                    with self.assertRaisesRegex(inspection.InspectionError, "inside the configured repository bind"):
+                        inspection.restore_disk(LUKS, TARGET, Path("/config"), Path("/backup-other"), True)
+                    with self.assertRaisesRegex(inspection.InspectionError, "does not authorize"):
+                        inspection.restore_disk(LUKS, TARGET, Path("/config"), None)
+                    copy.assert_not_called()
+                    inspection.restore_disk(LUKS, TARGET, Path("/config"), None, True)
+                    confirm_unverified.assert_called_once()
+                    copy.assert_called_once()
+
+    def test_unverified_state_requires_exact_confirmation(self):
+        with patch.object(inspection.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", return_value="yes"):
+            with self.assertRaisesRegex(inspection.InspectionError, "not accepted"):
+                inspection.confirm_unverified_state(LUKS, FS, FS, "missing")
+        with patch.object(inspection.sys.stdin, "isatty", return_value=False):
+            with self.assertRaisesRegex(inspection.InspectionError, "interactive terminal"):
+                inspection.confirm_unverified_state(LUKS, FS, FS, "missing")
+
+    def test_source_marker_blocks_override_before_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "source-operation.json").write_text("{}")
+            config = {"disks": [{"luks_uuid": LUKS, "filesystem_uuid": FS}], "state_directory": str(state)}
+            with patch.object(inspection, "load_config", return_value=config), \
+                    patch.object(inspection, "operation_lock", return_value=nullcontext()), \
+                    patch.object(inspection, "copy_entries") as copy:
+                with self.assertRaisesRegex(inspection.InspectionError, "Unresolved rotation"):
+                    inspection.restore_disk(LUKS, TARGET, Path("/config"), None, True)
+                copy.assert_not_called()
+
+    def test_corrupt_journal_blocks_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "rotation.json").write_text("invalid")
+            config = {"disks": [{"luks_uuid": LUKS, "filesystem_uuid": FS}], "state_directory": str(state)}
+            with patch.object(inspection, "load_config", return_value=config), \
+                    patch.object(inspection, "operation_lock", return_value=nullcontext()), \
+                    patch.object(inspection, "RotationJournal") as rotation, \
+                    patch.object(inspection, "copy_entries") as copy:
+                rotation.return_value.status.side_effect = inspection.JournalError("invalid journal")
+                with self.assertRaisesRegex(inspection.JournalError, "invalid journal"):
+                    inspection.restore_disk(LUKS, TARGET, Path("/config"), None, True)
+                copy.assert_not_called()
+
+    def test_cli_routes_restore_without_mounting(self):
+        argv = ["tool", "restore", LUKS, str(TARGET), "--destination", "/backup/new"]
+        with patch.object(inspection.os, "geteuid", return_value=0), \
+                patch.object(sys, "argv", argv), \
+                patch.object(inspection, "restore_disk") as restore, \
+                patch.object(inspection, "mount_disk") as mount:
+            self.assertEqual(inspection.main(), 0)
+            restore.assert_called_once_with(LUKS, TARGET, inspection.DEFAULT_CONFIG, Path("/backup/new"), False)
+            mount.assert_not_called()
 
 
 if __name__ == "__main__":

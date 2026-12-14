@@ -15,7 +15,8 @@ SPEC = importlib.util.spec_from_file_location(
     Path(__file__).resolve().parents[1] / "tools/prepare_rotation_disk.py",
 )
 prepare_disk = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(prepare_disk)
+with patch.object(sys, "path", [str(Path(SPEC.origin).parent), *sys.path]):
+    SPEC.loader.exec_module(prepare_disk)
 
 
 class PrepareDiskTests(unittest.TestCase):
@@ -74,6 +75,7 @@ class PrepareDiskTests(unittest.TestCase):
         luks = "00000000-0000-0000-0000-000000000001"
         filesystem = "00000000-0000-0000-0000-000000000002"
         subvolume = "00000000-0000-0000-0000-000000000003"
+        journal_uuid = "00000000-0000-0000-0000-000000000004"
         commands = []
 
         def fake_run(args, **kwargs):
@@ -97,6 +99,9 @@ class PrepareDiskTests(unittest.TestCase):
                     patch.object(prepare_disk, "get_disk", return_value=("/dev/test1", {"type": "disk"})), \
                     patch.object(Path, "is_dir", return_value=True), \
                     patch.object(Path, "stat", return_value=metadata), \
+                    patch.object(Path, "chmod"), \
+                    patch.object(prepare_disk, "subvolume_uuid", side_effect=[subvolume, journal_uuid]), \
+                    patch.object(prepare_disk, "initialize") as initialize, \
                     patch("builtins.input", return_value="/dev/test1"), \
                     patch.object(prepare_disk, "run", side_effect=fake_run):
                 prepare_disk.prepare("/dev/test1", config, keys)
@@ -107,6 +112,9 @@ class PrepareDiskTests(unittest.TestCase):
                 (luks, filesystem, subvolume),
             )
             self.assertEqual(os.stat(enrolled[0]["key_file"]).st_mode & 0o777, 0o600)
+            self.assertEqual(enrolled[0]["journal_subvolume_uuid"], journal_uuid)
+            self.assertEqual(initialize.call_args.args[1:], (luks, filesystem, journal_uuid, subvolume))
+            self.assertEqual(len([c for c in commands if c[:3] == ["btrfs", "subvolume", "create"]]), 2)
             unmount_index = next(i for i, command in enumerate(commands) if command[0] == "umount")
             close_index = next(i for i, command in enumerate(commands) if command[:2] == ["cryptsetup", "close"])
             self.assertLess(unmount_index, close_index)
@@ -137,6 +145,8 @@ class PrepareDiskTests(unittest.TestCase):
                     patch.object(prepare_disk, "get_disk", return_value=("/dev/test1", {"type": "disk"})), \
                     patch.object(Path, "is_dir", return_value=True), \
                     patch.object(Path, "stat", return_value=metadata), \
+                    patch.object(Path, "chmod"), \
+                    patch.object(prepare_disk, "initialize"), \
                     patch.object(prepare_disk.tempfile, "mkdtemp", return_value=str(mount)), \
                     patch("builtins.input", return_value="/dev/test1"), \
                     patch.object(prepare_disk, "run", side_effect=fake_run):
