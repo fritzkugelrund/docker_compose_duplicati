@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -377,6 +378,27 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual((destination / "existing" / "file").read_text(), "unchanged")
             self.assertFalse(any(path.name.startswith(inspection.STAGING_PREFIX) for path in destination.iterdir()))
 
+    def test_multiple_restore_entries_report_one_overall_completion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, destination = root / "source", root / "destination"
+            source.mkdir()
+            destination.mkdir()
+            (source / "first").write_bytes(b"a" * 1000)
+            (source / "second").write_bytes(b"b" * 2000)
+            actual_run = inspection.run
+
+            def run(command):
+                return "" if command[0] == "btrfs" else actual_run(command)
+
+            output = io.StringIO()
+            with patch.object(sys, "stderr", output), patch.object(inspection, "run", side_effect=run):
+                inspection.copy_entries(source, destination, ["first", "second"], lambda: None)
+            self.assertEqual((destination / "first").stat().st_size, 1000)
+            self.assertEqual((destination / "second").stat().st_size, 2000)
+            self.assertEqual(output.getvalue().count("100%"), 1)
+            self.assertIn("MB/s", output.getvalue())
+
     def test_copy_race_never_replaces_existing_and_leaves_staging(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -385,15 +407,15 @@ class RestoreTests(unittest.TestCase):
             destination.mkdir()
             (source / "job").mkdir()
             (source / "job" / "file").write_text("source")
-            actual_run = inspection.run
+            actual_copy = inspection.RsyncProgress.copy
 
-            def run(command):
-                result = actual_run(command)
+            def copy(progress, command):
+                result = actual_copy(progress, command)
                 (destination / "job").mkdir()
                 (destination / "job" / "file").write_text("concurrent")
                 return result
 
-            with patch.object(inspection, "run", side_effect=run):
+            with patch.object(inspection.RsyncProgress, "copy", copy):
                 with self.assertRaisesRegex(inspection.InspectionError, "retained staging"):
                     inspection.copy_entries(source, destination, ["job"], lambda: None)
             self.assertEqual((destination / "job" / "file").read_text(), "concurrent")
@@ -409,7 +431,7 @@ class RestoreTests(unittest.TestCase):
             destination.mkdir()
             for name in ("first", "second"):
                 (source / name).write_text(name)
-            verify = unittest.mock.Mock(side_effect=[None, None, inspection.JournalError("changed")])
+            verify = unittest.mock.Mock(side_effect=[None, None, None, inspection.JournalError("changed")])
             with self.assertRaisesRegex(inspection.InspectionError, "some entries may already be published"):
                 inspection.copy_entries(source, destination, ["first", "second"], verify)
             self.assertEqual((destination / "first").read_text(), "first")
@@ -442,7 +464,7 @@ class RestoreTests(unittest.TestCase):
                 with patch.object(inspection, "load_config", return_value=config), \
                         patch.object(inspection, "operation_lock", return_value=nullcontext()), \
                         patch.object(inspection, "RotationJournal") as rotation, \
-                        patch.object(inspection.guard, "load_guard_configuration"), \
+                        patch.object(inspection.guard, "load_manager_configuration"), \
                         patch.object(inspection.guard, "check_configuration", return_value=mounts), \
                         patch.object(inspection.guard, "check_mounts"), \
                         patch.object(inspection.guard, "running_containers", return_value=[]), \

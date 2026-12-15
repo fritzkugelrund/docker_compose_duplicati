@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 
 SPEC = importlib.util.spec_from_file_location(
-    "duplicati_guard", Path(__file__).resolve().parents[1] / "tools/duplicati_guard.py"
+    "duplicati_manager", Path(__file__).resolve().parents[1] / "tools/duplicati_manager.py"
 )
 guard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(guard)
@@ -46,11 +46,22 @@ def compose_environment(mounts=MOUNTS):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_legacy_config_is_not_used_when_manager_config_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "configs").mkdir()
+            (root / "configs/guard.json").write_text(json.dumps({
+                "project": "legacy", "settings_key": "/etc/old.key",
+            }))
+            with patch.object(guard, "ROOT", root):
+                with self.assertRaisesRegex(guard.GuardError, "Cannot read manager configuration"):
+                    guard.load_manager_configuration()
+
     def test_guard_configuration_selects_project_and_key_independently_of_compose(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "configs").mkdir()
-            path = root / "configs/guard.json"
+            path = root / "configs/manager.json"
             path.write_text(json.dumps({"project": "backup", "settings_key": "/etc/backup.key"}))
             path.chmod(0o600)
             metadata = path.lstat()
@@ -59,7 +70,7 @@ class ConfigurationTests(unittest.TestCase):
                     patch.object(Path, "lstat", return_value=type("Metadata", (), {
                         "st_mode": metadata.st_mode, "st_uid": 0, "st_nlink": 1,
                     })()):
-                guard.load_guard_configuration()
+                guard.load_manager_configuration()
                 self.assertEqual(guard.PROJECT, "backup")
                 self.assertEqual(guard.KEY, Path("/etc/backup.key"))
                 with patch.object(guard, "run", side_effect=["id\n", ""]) as run:
@@ -70,7 +81,7 @@ class ConfigurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "configs").mkdir()
-            path = root / "configs/guard.json"
+            path = root / "configs/manager.json"
             for project, key in (("bad/project", "/etc/key"), ("backup", "../key")):
                 path.write_text(json.dumps({"project": project, "settings_key": key}))
                 path.chmod(0o600)
@@ -79,7 +90,7 @@ class ConfigurationTests(unittest.TestCase):
                         return_value=type("Metadata", (), {"st_mode": metadata.st_mode,
                                                            "st_uid": 0, "st_nlink": 1})()):
                     with self.assertRaises(guard.GuardError):
-                        guard.load_guard_configuration()
+                        guard.load_manager_configuration()
 
     def test_derives_bind_paths_and_storage_identities(self):
         with patch.object(guard, "run", side_effect=[json.dumps(configuration()), compose_environment()]):
@@ -333,9 +344,9 @@ class InstallerTests(unittest.TestCase):
                 shutil.copyfile(project / relative, checkout / relative)
             for path in (project / "tools").glob("*.py"):
                 shutil.copyfile(path, checkout / "tools" / path.name)
-            shutil.copyfile(project / "configs/guard.json.example", checkout / "configs/guard.json")
+            shutil.copyfile(project / "configs/manager.json.example", checkout / "configs/manager.json")
             destination = root / "installed"
-            config_root = root / "config-root"
+            config_root = destination
             tool_dir = root / "installed-tools"
             state_root = root / "state-root"
             unit_dir = root / "units"
@@ -365,11 +376,14 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(log.read_text(encoding="utf-8"), "daemon-reload\n")
             self.assertEqual((destination / "compose.yaml").read_bytes(), (project / "compose.yaml").read_bytes())
             self.assertEqual((destination / "configs/compose.env").stat().st_mode & 0o777, 0o600)
-            self.assertEqual((destination / "configs/guard.json").stat().st_mode & 0o777, 0o600)
+            self.assertEqual((destination / "configs/manager.json").stat().st_mode & 0o777, 0o600)
+            self.assertFalse((destination / "guard").exists())
+            self.assertTrue((tool_dir / "duplicati_manager.py").is_file())
+            self.assertFalse((tool_dir / "duplicati_guard.py").exists())
             self.assertTrue((tool_dir / "rotation_manual.py").is_file())
             self.assertEqual(len(list(unit_dir.iterdir())), 4)
             for name in ("duplicati.service", "duplicati-monitor.service", "duplicati-emergency.service"):
-                self.assertIn("/usr/local/lib/duplicati-backup/duplicati_guard.py",
+                self.assertIn("/usr/local/lib/duplicati-backup/duplicati_manager.py",
                               (unit_dir / name).read_text(encoding="utf-8"))
             second = subprocess.run(["sh", str(installer)], env=env, text=True, capture_output=True)
             self.assertNotEqual(second.returncode, 0)

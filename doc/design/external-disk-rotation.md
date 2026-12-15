@@ -3,6 +3,11 @@
 Status: manual runner prototype implemented; scheduled rotation service not
 implemented. See the [plan](../plans/external-disk-rotation.md) for validation.
 
+The [unified-controller design](unified-controller.md) proposes shared
+lifecycle ownership and failure coordination for future scheduling.
+It is not implemented; the current manual runner still requires the separate
+guard and monitor to be inactive and disabled.
+
 ## Selected behavior
 
 - For the current PoC the repository bind source is an ordinary `poc`

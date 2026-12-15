@@ -1,7 +1,9 @@
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -102,6 +104,84 @@ class FakeDisk:
         self.events.event("after copy")
         if self.fail_copy:
             raise external.ExternalCopyError("simulated rsync failure")
+
+
+class RsyncProgressTests(unittest.TestCase):
+    def test_overall_progress_excludes_unchanged_files_and_counts_hardlinks_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first, second = root / "first", root / "second"
+            target1, target2 = root / "target1", root / "target2"
+            for path in (first, second, target1, target2):
+                path.mkdir()
+            (first / "new").write_bytes(b"a" * 20000)
+            os.link(first / "new", first / "hardlink")
+            (first / "same").write_bytes(b"b" * 10000)
+            (target1 / "same").write_bytes(b"b" * 10000)
+            metadata = (first / "same").stat()
+            os.utime(target1 / "same", ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+            (second / "new").write_bytes(b"c" * 30000)
+            commands = [
+                ["rsync", "-aH", "--", str(first) + "/", str(target1) + "/"],
+                ["rsync", "-aH", "--", str(second) + "/", str(target2) + "/"],
+            ]
+            output = io.StringIO()
+            with patch.object(sys, "stderr", output), patch.object(external.time, "monotonic", return_value=100) as clock:
+                progress = external.RsyncProgress(commands)
+                progress.estimate()
+                self.assertEqual(progress.total, 50000)
+                progress.copy(commands[0])
+                progress._report(0, force=True)
+                self.assertIn(" 40% (estimated)", output.getvalue())
+                progress.copy(commands[1])
+                self.assertNotIn("100%", output.getvalue())
+                clock.return_value = 102
+                progress.finish()
+            self.assertEqual(progress.completed, 50000)
+            self.assertIn("100% | average: 0.03 MB/s", output.getvalue())
+            self.assertEqual((target1 / "new").stat().st_ino, (target1 / "hardlink").stat().st_ino)
+
+    def test_estimation_and_copy_errors_do_not_report_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "source", root / "target"
+            source.mkdir()
+            target.mkdir()
+            data = source / "data"
+            data.write_text("test")
+            command = ["rsync", "-a", "--", str(source) + "/", str(target) + "/"]
+            output = io.StringIO()
+            with patch.object(sys, "stderr", output):
+                invalid = external.RsyncProgress([command], runner=lambda _: "unexpected")
+                with self.assertRaisesRegex(external.ExternalCopyError, "transfer estimate"):
+                    invalid.estimate()
+                progress = external.RsyncProgress([command])
+                progress.estimate()
+                data.unlink()
+                source.rmdir()
+                with self.assertRaisesRegex(external.ExternalCopyError, "rsync failed"):
+                    progress.copy(command)
+            self.assertNotIn("100%", output.getvalue())
+
+    def test_real_transfer_reports_intermediate_progress(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "source", root / "target"
+            source.mkdir()
+            target.mkdir()
+            (source / "data").write_bytes(b"x" * (3 * 1024 * 1024))
+            command = ["rsync", "-a", "--bwlimit=1024", "--", str(source) + "/", str(target) + "/"]
+            output = io.StringIO()
+            with patch.object(sys, "stderr", output):
+                progress = external.RsyncProgress([command])
+                progress.estimate()
+                progress.copy(command)
+                progress.finish()
+            percentages = [int(value) for value in re.findall(r"\]\s+(\d+)%", output.getvalue())]
+            self.assertTrue(any(0 < value < 100 for value in percentages), percentages)
+            self.assertEqual(percentages[-1], 100)
+            self.assertEqual(progress.completed, 3 * 1024 * 1024)
+            self.assertRegex(output.getvalue(), r"average: [0-9.]+ MB/s")
 
 
 class ExternalCopyTests(unittest.TestCase):

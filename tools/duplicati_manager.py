@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard the host-local Duplicati PoC's storage and container."""
+"""Manage the host-local Duplicati container and validate its storage."""
 
 import fcntl
 import json
@@ -12,7 +12,7 @@ import sys
 import uuid
 
 
-ROOT = Path("/etc/duplicati-backup/guard")
+ROOT = Path("/etc/duplicati-backup")
 KEY = Path("/etc/duplicati-backup/private/duplicati-settings.key")
 LOCK = Path("/var/lib/duplicati-backup/guard.lock")
 PROJECT = "duplicati-poc"
@@ -27,26 +27,26 @@ class GuardError(Exception):
     pass
 
 
-def load_guard_configuration():
+def load_manager_configuration():
     global PROJECT, KEY
-    path = ROOT / "configs/guard.json"
+    path = ROOT / "configs/manager.json"
     try:
         metadata = path.lstat()
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
                 or stat.S_IMODE(metadata.st_mode) & 0o077 or metadata.st_nlink != 1):
-            raise GuardError("Guard configuration must be a root-owned private regular file")
+            raise GuardError("Manager configuration must be a root-owned private regular file")
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or set(data) != {"project", "settings_key"}:
-            raise GuardError("Invalid guard configuration")
+            raise GuardError("Invalid manager configuration")
         project, key = data["project"], data["settings_key"]
         if not isinstance(project, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
-            raise GuardError("Invalid guard project name")
+            raise GuardError("Invalid manager project name")
         if (not isinstance(key, str) or "\x00" in key or not os.path.isabs(key)
                 or os.path.normpath(key) != key):
             raise GuardError("Settings key must be a normalized absolute path")
         PROJECT, KEY = project, Path(key)
     except (OSError, ValueError, UnicodeError) as exc:
-        raise GuardError(f"Cannot read guard configuration: {exc}") from exc
+        raise GuardError(f"Cannot read manager configuration: {exc}") from exc
 
 
 def run(args, *, env=None, timeout=30):
@@ -270,10 +270,10 @@ def locked_run(action):
 
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in ("start", "monitor", "stop", "emergency-stop"):
-        print("Usage: duplicati_guard.py {start|monitor|stop|emergency-stop}", file=sys.stderr)
+        print("Usage: duplicati_manager.py {start|monitor|stop|emergency-stop}", file=sys.stderr)
         return 2
     try:
-        load_guard_configuration()
+        load_manager_configuration()
         if sys.argv[1] == "emergency-stop":
             emergency_stop()
         else:

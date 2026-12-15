@@ -1,6 +1,7 @@
 .env
 configs/*.local.env
 configs/*.env
+configs/manager.json
 configs/guard.json
 secrets/
 __pycache__/

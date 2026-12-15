@@ -8,8 +8,8 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/python3 /usr/local/lib/duplicati-backup/duplicati_guard.py start
-ExecStop=/usr/bin/python3 /usr/local/lib/duplicati-backup/duplicati_guard.py stop
+ExecStart=/usr/bin/python3 /usr/local/lib/duplicati-backup/duplicati_manager.py start
+ExecStop=/usr/bin/python3 /usr/local/lib/duplicati-backup/duplicati_manager.py stop
 TimeoutStartSec=240
 TimeoutStopSec=90
 

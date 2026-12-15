@@ -58,10 +58,10 @@ class RecoveryBackupTests(unittest.TestCase):
             self.assertEqual(recovery.main(), 0)
         self.assertEqual(events, ["lock", ("validate", state), "export", "unlock"])
 
-    def test_inventory_includes_guard_key_ca_journal_and_each_enrolled_key(self):
+    def test_inventory_includes_flattened_config_key_ca_journal_and_each_enrolled_key(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            guard = root / "guard"
+            guard = root
             (guard / "configs").mkdir(parents=True)
             keys = root / "keys"
             keys.mkdir()
@@ -72,14 +72,14 @@ class RecoveryBackupTests(unittest.TestCase):
             for path in (settings, ca, config, key, state / "rotation.json",
                          guard / "compose.yaml", guard / "configs/compose.env"):
                 path.write_text("test")
-            (guard / "configs/guard.json").write_text(json.dumps({"settings_key": str(settings)}))
-            args = SimpleNamespace(guard_dir=guard, rotation_config=config, settings_key=settings,
+            (guard / "configs/manager.json").write_text(json.dumps({"settings_key": str(settings)}))
+            args = SimpleNamespace(config_dir=guard, rotation_config=config, settings_key=settings,
                                    key_dir=keys, include=[])
             rotation = {"disks": [{"key_file": str(key)}],
                         "api": {"ca_file": str(ca)}, "state_directory": str(state)}
             with patch.object(recovery, "load_config", return_value=rotation):
                 inputs, directory = recovery.recovery_inputs(args)
-                self.assertIn(guard / "configs/guard.json", inputs)
+                self.assertIn(guard / "configs/manager.json", inputs)
                 self.assertIn(ca, inputs)
                 self.assertIn(settings, inputs)
                 self.assertIn(state / "rotation.json", inputs)

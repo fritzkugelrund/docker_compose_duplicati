@@ -11,9 +11,26 @@ configuration to `/etc/duplicati-backup`, installed tools to
 `/var/lib/duplicati-backup`. Changes in this checkout are not deployed
 automatically; existing hosts must be migrated and reviewed first.
 On `host-node1` the new guard paths and units have been installed but remain
-inactive and disabled. The migrated rotation configuration still targets the
-old PoC and must be reviewed before use; it does not yet describe the new
-container.
+inactive and disabled. The rotation configuration targets the `backup`
+container. The manager layout and a compatible installed helper snapshot
+were migrated on 2026-12-15 without restarting the container.
+
+Installed unit files belong only in `/etc/systemd/system/`; the checkout
+retains their source versions. The redundant host `unit-staging` copies were
+removed on 2026-12-15 after verifying identical installed units. No services
+were enabled, stopped or restarted.
+
+The [unified-controller plan](doc/plans/unified-controller.md) and
+[initial design](doc/design/unified-controller.md) describe replacing separate
+guard/monitor and rotation lifecycle owners with one controller. This is
+design work only; current service behavior and manual rotation restrictions
+remain unchanged.
+
+The entry point is `tools/duplicati_manager.py`. Installed Compose and
+configuration files reside directly at `/etc/duplicati-backup/compose.yaml`,
+`/etc/duplicati-backup/configs/compose.env` and
+`/etc/duplicati-backup/configs/manager.json`. See
+[upgrading the manager layout](#upgrading-the-manager-layout) for older hosts.
 
 ## External rotation work in progress
 
@@ -94,8 +111,14 @@ excluded; other nested mounts, subvolumes and snapshot stubs are rejected.
 The source root must be bound at `/backup-repositories` in Duplicati for
 `*` and `regex:`. See the [selection design](doc/design/rotation-selection-and-cli.md).
 
-The runner reports progress to stderr and exits successfully only after the
-snapshot is cleaned up and the external disk is unmounted and locked.
+The runner first scans the selected copies to estimate how much data needs
+transfer, then shows one estimated copy progress bar and final average MB/s
+on stderr. The initial scan may take significant time. Unchanged files are
+excluded; sizes and speed represent logical file data, not physical disk
+throughput. The percentage is an estimate, and 100% refers to copying only,
+not the subsequent sync and cleanup.
+The runner exits successfully only after the snapshot is cleaned up and the
+external disk is unmounted and locked.
 Verify a separate Duplicati restore before relying on the copy. The example
 schedule is not active and inserting a disk does not initiate a run.
 
@@ -309,6 +332,9 @@ after checking them. Existing top-level entries are skipped in their entirety,
 not merged or overwritten. If the destination already has root-level files,
 all incoming root-level files are skipped as a group. Review skipped entries:
 they have not been restored by this operation.
+The copy uses the same initial transfer estimate, overall progress bar and
+average logical MB/s described above; 100% does not mean the final filesystem
+sync has completed.
 
 If the journal is missing or its disk record does not match, investigate
 independently first. Only after comparing the disk identity and displayed
@@ -462,9 +488,9 @@ and empty input directories fail:
 - `/etc/duplicati-backup/private/rotation/`: all rotation host keys,
   including every key referenced by the enrolled disks.
 - `/etc/duplicati-backup/rotation.json`: disk UUIDs and configuration.
-- `/etc/duplicati-backup/guard/compose.yaml`,
-  `/etc/duplicati-backup/guard/configs/compose.env` and `guard.json`:
-  the installed Compose snapshot and guard configuration.
+- `/etc/duplicati-backup/compose.yaml`,
+  `/etc/duplicati-backup/configs/compose.env` and `configs/manager.json`:
+  the installed Compose snapshot and manager configuration.
 - `/etc/duplicati-backup/private/duplicati-settings.key`: the key selected
   by the guard, which must match the export's settings-key argument.
 - The CA and rotation journal at the paths specified in rotation.json.
@@ -473,7 +499,7 @@ and empty input directories fail:
 The rotation configuration and key directory are not installed automatically
 yet, so create them only as part of a reviewed setup. If their locations or
 the settings key name change, provide `--key-dir`, `--rotation-config`,
-`--guard-dir` and/or `--settings-key` as appropriate; see `--help`.
+`--config-dir` and/or `--settings-key` as appropriate; see `--help`.
 All paths must be absolute, contain no symbolic links, and inputs cannot
 cross filesystem boundaries. Stop changes to these files during the export.
 The exporter takes the rotation operation lock and validates the journal;
@@ -552,8 +578,8 @@ See the [plan](doc/plans/initial-deployment.md) and
   repository bind mount, external macvlan and host-access bridge attachments.
 - [configs/compose.env.example](configs/compose.env.example): non-secret PoC
   configuration template. The local `configs/compose.env` is ignored by Git.
-- [configs/guard.json.example](configs/guard.json.example): independent guard
-  project and settings-key path; local `configs/guard.json` is ignored by Git.
+- [configs/manager.json.example](configs/manager.json.example): manager
+  project and settings-key path; local `configs/manager.json` is ignored by Git.
 - [configs/network.env.example](configs/network.env.example): shared
   host-local macvlan inventory template for the optional network helper.
 - [tools/](tools/): optional host-side systemd installation and storage
@@ -709,8 +735,8 @@ missing or invalid values prevent startup. Review the identity settings
 independently when changing a path so that a wrong filesystem cannot be
 accepted.
 
-Before installation, copy `configs/guard.json.example` to
-`configs/guard.json` and set `project` to the exact Compose project name and
+Before installation, copy `configs/manager.json.example` to
+`configs/manager.json` and set `project` to the exact Compose project name and
 `settings_key` to the absolute path of the intended key. The key must be
 a nonempty root-owned private regular file, with trusted parent directories
 and no symlinks. The guard reads this separate configuration for all actions,
@@ -721,11 +747,13 @@ the container to stop. Keep the existing key for an existing database; use a
 separately secured new key only for a new independent database.
 
 The install helper snapshots `compose.yaml`, `configs/compose.env` and
-`configs/guard.json` under
-root-owned `/etc/duplicati-backup/guard`; it does not use subsequent checkout
+`configs/manager.json` under
+root-owned `/etc/duplicati-backup`; it does not use subsequent checkout
 edits automatically. Review those files before installation: the privileged
 service trusts the installed Compose configuration. The helper also installs
-the Python tools under `/usr/local/lib/duplicati-backup`, units under `/etc`,
+the Python tools under `/usr/local/lib/duplicati-backup`, units directly under
+`/etc/systemd/system/` (no additional installed staging copies or application
+directory symlinks),
 reloads systemd, and refuses to overwrite an
 existing installation. If installation fails partway through, inspect and
 remove only the files it created before retrying. It never creates or changes
@@ -767,8 +795,46 @@ verify both mount identities before an approved
 not automatically restart Duplicati. For an update, stop and disable the units with approval, verify the old
 container has stopped, review and remove the installed snapshot and four
 units, run `systemctl daemon-reload`, then reinstall and re-enable
-deliberately. Existing installations must provide the new `guard.json`
+deliberately. Existing installations must provide `configs/manager.json`
 before reinstalling. Never remove the settings key as part of this procedure.
+
+### Upgrading the manager layout
+
+This rename does not implement the future unified controller: the existing
+start, stop, monitor and emergency-stop actions and four units remain.
+Use `duplicati_manager.py` instead of `duplicati_guard.py`. No compatibility
+wrapper or old-path fallback is installed. The existing `guard.lock` is
+deliberately retained to preserve cross-process exclusion during the rename.
+
+For an older installation, obtain host-change approval and ensure all guard
+units/timers are inactive and disabled and no rotation, inspection, recovery
+export or manager command is running. Do not stop a running guard service
+without approval: its stop action stops Duplicati.
+
+1. Preserve a protected recovery copy of the old configuration, installed
+   tools and unit definitions. Verify the destination files do not exist.
+2. Move `/etc/duplicati-backup/guard/compose.yaml` to
+   `/etc/duplicati-backup/compose.yaml`, and move its `configs/` directory to
+   `/etc/duplicati-backup/configs/`. Rename `configs/guard.json` to
+   `configs/manager.json`, preserving its contents and private permissions.
+   Remove the old directory only when empty. Preserve all keys, API state,
+   rotation configuration, locks and journals in place.
+3. Install a reviewed compatible snapshot of all Python helpers, including
+   `duplicati_manager.py`, and update the three service command paths.
+   Remove the obsolete installed `duplicati_guard.py` only after its users
+   have been updated. Keep unit files only in `/etc/systemd/system/`.
+   The initial installer deliberately refuses to overwrite an existing
+   installation; it is not an upgrade script.
+4. Run `systemctl daemon-reload` without starting/enabling units. Validate
+   configuration, mount identities and container binds through read-only
+   checks; do not invoke `start` or `monitor` merely as validation because
+   these actions can change container state. Confirm the container identity
+   and running state did not change.
+5. Update recovery commands from `--guard-dir` to `--config-dir`, update any
+   local path references, and create a fresh recovery-material archive in a
+   separately approved export. Existing archives retain the old paths and
+   must be deliberately adapted when restoring; do not restore old rotating
+   API credentials automatically.
 
 The guard is not a general disk health check: the device can fail between
 checks or stay visible while reads and writes fail. A blocked kernel I/O

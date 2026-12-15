@@ -3,6 +3,15 @@
 The [plan](../plans/systemd-storage-guard.md) covers a host-local PoC guard,
 not a general disk health or backup monitoring system.
 
+This describes the current implementation. The proposed
+[unified controller](unified-controller.md) is not implemented and does not
+yet change the guard/rotation exclusion. Unit definitions are installed
+directly in `/etc/systemd/system/`, with source versions in repository
+`configs/` and no additional installed staging copies.
+The current entry point is `duplicati_manager.py`; its Compose snapshot and
+`configs/manager.json` live directly below `/etc/duplicati-backup`. The
+manager name does not yet imply the proposed long-running controller exists.
+
 The [configuration plan](../plans/configurable-guard-and-root-source.md)
 adds a separate installed guard configuration for the Compose project and
 settings-key path. The project is used for stop and emergency operations

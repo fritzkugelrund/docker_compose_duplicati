@@ -5,10 +5,19 @@ Status: **implementation in progress; deployment requires a reviewed cutover**. 
 migration. Existing host paths remain in force until that work is deployed.
 
 On `host-node1` the guard units now point to the new tool snapshot, but
-remain inactive and disabled. The old installation and unit copies are
-retained for rollback. The migrated rotation configuration still targets the
-PoC and its API state; it is not approved for use with the new container.
-Rotation and the guard/monitor must not run concurrently.
+remain inactive and disabled. The obsolete PoC installation was removed with
+owner approval on 2026-12-14; retained keys remain in the current private
+directory. The rotation configuration targets the new container. The manager
+rename and compatible helper snapshot were deployed on 2026-12-15 without
+starting or enabling units or restarting the container.
+Rotation and the guard/monitor must not run concurrently. The proposed
+[unified controller](unified-controller.md) will replace that exclusion only
+after implementation and testing.
+
+Installed unit definitions live only in `/etc/systemd/system/`; repository
+sources remain in `configs/`. On 2026-12-15 the redundant
+`/etc/duplicati-backup/unit-staging/` copies were verified identical to the
+loaded units and removed without changing unit behavior or activation.
 
 ## Decision and scope
 
@@ -20,10 +29,9 @@ proposed tree is:
 
 ```text
 /etc/duplicati-backup/                       root:root 0700
-  guard/
-    compose.yaml                             installed Compose snapshot
-    configs/compose.env                      host-specific Compose settings
-    configs/guard.json                       project and settings-key path
+  compose.yaml                               installed Compose snapshot
+  configs/compose.env                        host-specific Compose settings
+  configs/manager.json                       project and settings-key path
   rotation.json                              disk, source and API configuration
   ca/duplicati-ca.pem                        API trust anchor
   private/
@@ -32,7 +40,7 @@ proposed tree is:
     sources/                                 host-side source credentials, if used
 
 /usr/local/lib/duplicati-backup/             root-owned installed tool snapshot
-  duplicati_guard.py
+  duplicati_manager.py
   rotation_manual.py                         and its imported helper modules
   inspect_rotation_disk.py
   prepare_rotation_disk.py
@@ -40,7 +48,7 @@ proposed tree is:
   duplicati_rotation_api.py
 
 /var/lib/duplicati-backup/                  root:root 0700
-  guard.lock                                 guard's cross-process lock
+  guard.lock                                 retained cross-process lock name
   rotation/rotation.json                     rotation journal, not configuration
   rotation/operation.lock
   rotation/source-operation.json             during an operation or if unresolved
@@ -56,6 +64,14 @@ credentials. Keep required systemd unit files in `/etc/systemd/system/`.
 Existing unit names remain unchanged; their commands will point to the
 installed tool snapshot. Tools are run via Python at their installed paths;
 no new command aliases are required.
+
+The owner selected `duplicati_manager.py` and the flattened Compose/config
+layout on 2026-12-15. The old `guard/` directory and `duplicati_guard.py`
+entry point are no longer installed. The `guard.lock` name is retained so
+the rename does not introduce competing locks. See the
+[README migration procedure](../../README.md#upgrading-the-manager-layout).
+Recovery export uses `--config-dir`, defaulting to `/etc/duplicati-backup`;
+it requires `configs/manager.json`, with no silent legacy fallback.
 
 Use root-owned directories, private directories mode `0700`, and secret or
 host-specific configuration files mode `0600`. The CA is public but must be

@@ -13,9 +13,9 @@ import sys
 import tempfile
 import uuid
 
-import duplicati_guard as guard
+import duplicati_manager as guard
 from rotation_disk import RotationDiskError, _private_file, _unmounted_empty, find_enrolled_disk, list_devices
-from rotation_external import ExternalCopyError, run
+from rotation_external import ExternalCopyError, RsyncProgress, run
 from rotation_journal import JournalError, RotationJournal
 from rotation_disk_journal import SUBVOLUME as JOURNAL_SUBVOLUME, read_record
 from rotation_manual import ManualRotationError, load_config, operation_lock
@@ -354,13 +354,21 @@ def copy_entries(source, destination, copied, verify):
         return
     staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=destination))
     try:
-        for name in copied:
+        commands = [
+            ["rsync", "--archive", "--hard-links", "--acls", "--xattrs", "--numeric-ids",
+             "--", str(source / name), str(staging) + "/"]
+            for name in copied
+        ]
+        verify()
+        progress = RsyncProgress(commands, runner=run)
+        progress.estimate()
+        for name, command in zip(copied, commands):
             verify()
-            print(f"Copying {name!r}")
-            run(["rsync", "--archive", "--hard-links", "--acls", "--xattrs", "--numeric-ids",
-                 "--", str(source / name), str(staging) + "/"])
+            print(f"Copying {name!r}", flush=True)
+            progress.copy(command)
             verify()
             publish_noreplace(staging, destination, name)
+        progress.finish()
         run(["btrfs", "filesystem", "sync", str(destination)])
         staging.rmdir()
     except (InspectionError, RotationSourceError, RotationDiskError, ExternalCopyError, JournalError, guard.GuardError,
@@ -392,7 +400,7 @@ def restore_disk(disk_uuid, mount, config_path, requested_destination, allow_unv
             if journal["transaction"] is not None:
                 raise InspectionError("Unresolved rotation transaction or source operation; investigate first")
             disk = journal["disks"].get(disk_uuid)
-        guard.load_guard_configuration()
+        guard.load_manager_configuration()
         mounts = guard.check_configuration()
         guard.check_mounts({"/backup-repositories": mounts["/backup-repositories"]})
         guard.check_containers(guard.running_containers(), mounts)

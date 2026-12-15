@@ -240,18 +240,18 @@ def backup(mount, expected_uuid, inputs, passphrase):
 
 
 def recovery_inputs(args):
-    guard_config = args.guard_dir / "configs/guard.json"
-    required = [args.rotation_config, args.guard_dir / "compose.yaml",
-                args.guard_dir / "configs/compose.env", guard_config, args.settings_key]
+    manager_config = args.config_dir / "configs/manager.json"
+    required = [args.rotation_config, args.config_dir / "compose.yaml",
+                args.config_dir / "configs/compose.env", manager_config, args.settings_key]
     for path in required:
         if not path.is_file() or path.stat().st_size == 0:
             raise BackupError(f"Required file is missing or empty: {path}")
     try:
-        guard = json.loads(guard_config.read_text(encoding="utf-8"))
-        if not isinstance(guard, dict) or guard.get("settings_key") != str(args.settings_key):
-            raise BackupError("Settings key does not match guard configuration")
+        manager = json.loads(manager_config.read_text(encoding="utf-8"))
+        if not isinstance(manager, dict) or manager.get("settings_key") != str(args.settings_key):
+            raise BackupError("Settings key does not match manager configuration")
     except (ValueError, UnicodeError) as exc:
-        raise BackupError(f"Invalid guard configuration: {exc}") from exc
+        raise BackupError(f"Invalid manager configuration: {exc}") from exc
     rotation = load_config(args.rotation_config)
     for disk in rotation["disks"]:
         key = Path(disk["key_file"])
@@ -277,8 +277,8 @@ def main():
                         help="rotation host-key directory")
     parser.add_argument("--rotation-config", type=Path, default=Path("/etc/duplicati-backup/rotation.json"),
                         help="rotation JSON configuration")
-    parser.add_argument("--guard-dir", type=Path, default=Path("/etc/duplicati-backup/guard"),
-                        help="directory containing installed compose.yaml and configs/compose.env")
+    parser.add_argument("--config-dir", type=Path, default=Path("/etc/duplicati-backup"),
+                        help="directory containing installed compose.yaml, configs/compose.env and configs/manager.json")
     parser.add_argument("--settings-key", type=Path, default=Path("/etc/duplicati-backup/private/duplicati-settings.key"),
                         help="Duplicati settings encryption key file")
     parser.add_argument("--include", type=Path, action="append", default=[],

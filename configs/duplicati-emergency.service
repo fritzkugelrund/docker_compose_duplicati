@@ -4,5 +4,5 @@ After=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /usr/local/lib/duplicati-backup/duplicati_guard.py emergency-stop
+ExecStart=/usr/bin/python3 /usr/local/lib/duplicati-backup/duplicati_manager.py emergency-stop
 TimeoutStartSec=90
