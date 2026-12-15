@@ -1,7 +1,7 @@
 # Unified Duplicati controller
 
 Status: core/manual controller implemented and locally tested; activated on
-`host-node1` on 2026-12-15, with boot startup still disabled.
+`host-node1` on 2026-12-15, with boot startup subsequently enabled.
 Scheduling, exchange monitoring and remote notifications are deferred.
 
 ## Goal and feasibility
@@ -94,13 +94,22 @@ address. Port 8200 refused connections. Fresh interactive API login and
 repeated token refresh succeeded. A final controlled stop/start verified
 clean shutdown without a fault, unchanged replacement container identity,
 and working HTTPS/API credentials after restart. The 59 targeted controller,
-manager and API tests passed. Boot startup remains disabled; no rotation ran.
+manager and API tests passed. Boot startup was left disabled during this
+maintenance; no rotation ran.
 
 Protected configuration/old-origin credential evidence is retained under
 `/var/lib/duplicati-backup/https443-before-20261215T140708Z`; the pre-fix
 controller was retained in the earlier `https443-before-20261215T140155Z`
 snapshot. These are investigation/rollback evidence, not instructions to
 replay stale credentials or restore the socket cleanup bug.
+
+## Boot startup enablement (2026-12-15)
+
+With explicit owner approval, `systemctl enable duplicati.service` enabled
+startup through `multi-user.target`. Verification reported `enabled` and
+`active/running`, with the same manager PID, container ID and container start
+time before and after. No service restart, container recreation or reboot was
+performed; an actual reboot remains a separate acceptance test.
 
 ## Work and acceptance gates
 

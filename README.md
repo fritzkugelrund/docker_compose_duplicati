@@ -14,8 +14,8 @@ On `host-node1` the manager layout and compatible helper snapshot were
 migrated on 2026-12-15 without restarting the container. Later that day the
 owner-installed unified controller was activated after an approved fault
 reset and read-only recovery/storage checks. The existing container was
-started without recreation. The service is running but boot startup remains
-disabled. The rotation configuration targets the `backup` Compose project.
+started without recreation. The service is running with boot startup enabled.
+The rotation configuration targets the `backup` Compose project.
 Subsequent approved maintenance recreated the container for HTTPS port 443,
 preserving the image, settings key, data binds and existing certificate.
 
@@ -818,8 +818,8 @@ Never automatically restore old rotating credentials during rollback.
 On 2026-12-15, this migration completed on `host-node1`. Certificate-verified
 HTTPS returned 200 from the host bridge and from `host-node2` over LAN IPv4
 and IPv6; the old port 8200 refused connections. Fresh API login and refresh
-worked, including after a controlled manager restart. Boot startup remains
-disabled and no rotation was started.
+worked, including after a controlled manager restart. No rotation was started.
+Boot startup was enabled separately afterward with explicit owner approval.
 
 ### Controller operation
 
@@ -1130,6 +1130,12 @@ and image, and obtain explicit approval. The optional guard uses its own
 installed Compose snapshot: coordinate that snapshot and any active guard
 before recreation, or it can revert the network attachment.
 
+The container resolves `host-node1.bridge` to the bridge gateway through a
+static `extra_hosts` entry. Use that name as the SSH server in backup jobs. Set
+`HOST_NODE1_BRIDGE_IPV4` in `configs/compose.env` only if the gateway differs
+from the default `172.30.255.1`. The entry takes effect after the container is
+recreated.
+
 After an approved recreation, verify both network attachments and the container's
 IPv4/IPv6 default routes, host access to the bridge IP, LAN access over both
 macvlan addresses, DNS and backup-source connectivity. A trusted HTTPS
@@ -1228,6 +1234,45 @@ sudo -A python3 tools/duplicati_rotation_api.py login --replace \
 
 Supply the Duplicati UI password directly at the prompt; do not share it.
 Only a successful client login replaces the token and clears the pending marker.
+
+## SSH sources and ACL dumps
+
+Jobs can read host paths over SFTP as the unprivileged `ssh_backup` user at
+`host-node1.bridge`. SFTP does not carry POSIX ACLs, owners or xattrs, so a
+root wrapper dumps them next to the data before each backup. See the
+[plan](doc/plans/ssh-source-and-acl-dump.md) and
+[design](doc/design/ssh-source-and-acl-dump.md).
+
+1. Copy [configs/ssh-backup.conf.example](configs/ssh-backup.conf.example) to
+   the ignored `configs/ssh-backup.conf` and review it.
+2. Create two separate Ed25519 key pairs (SFTP and dump trigger). On the host
+   run `tools/setup-ssh-backup.sh --sftp-pubkey FILE --dump-pubkey FILE`; it is
+   a dry run until `--apply` and needs the owner's approval for host changes.
+   Then validate with `sshd -t` and reload sshd yourself. It needs `acl` and
+   `attr`.
+3. Create a host directory (`DUPLICATI_SSH_CREDENTIALS_ROOT`, mode `0700`, root
+   owned) and put the private dump key as `dump_key`, a `known_hosts` file with
+   the verified host key of `host-node1.bridge`, and
+   [tools/duplicati-pre-backup.sh](tools/duplicati-pre-backup.sh) (executable)
+   in it. Compose mounts it read-only at `/ssh-backup-credentials`. Set
+   `/ssh-backup-credentials/duplicati-pre-backup.sh` as
+   `--run-script-before-required` (and a suitable `--run-script-timeout`) in
+   jobs whose sources hold the dump. The stock Duplicati image has no `ssh`
+   client; use the derived `images_duplicati` image (set `DUPLICATI_IMAGE`),
+   otherwise the script aborts the backup.
+   Sources that already contain their ACLs (tar archives) or hosts without a
+   dump need no script.
+4. Jobs use the SSH source with the SFTP key, and the source paths as the
+   directories listed in `READ_PATHS`.
+
+Restore the files first, then as root from inside the restored directory run
+`setfacl --restore=permissions.facl` and
+`setfattr -h --restore=permissions.xattr`. Test on a disposable directory first.
+The read ACL adds a `backup-read` entry on the source trees, including shares.
+`ALLOWED_FROM` is optional: leave it empty for hosts such as `host-node2`, whose
+client address is not stable, and restrict access with a firewall. The setup
+script warns about entries `ssh_backup` still cannot read, which happens when
+an ACL mask (for example on mode `0700` directories) hides the group entry.
 
 ## Before starting or updating
 

@@ -12,7 +12,8 @@ starting or enabling units or restarting the container.
 Later on 2026-12-15, the owner-installed
 [unified controller](unified-controller.md) was activated after an approved
 fault reset and read-only recovery checks. It started the existing stopped
-container without recreation; boot startup remains disabled. Managed
+container without recreation; boot startup was subsequently enabled with
+separate owner approval. Managed
 requests now coordinate rotation; standalone rotation still requires
 inactive, disabled guards and a stopped controller.
 

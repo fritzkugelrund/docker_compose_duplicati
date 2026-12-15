@@ -5,3 +5,4 @@ configs/manager.json
 configs/guard.json
 secrets/
 __pycache__/
+configs/ssh-backup.conf

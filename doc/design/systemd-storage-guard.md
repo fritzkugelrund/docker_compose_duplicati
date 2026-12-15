@@ -7,7 +7,7 @@ This is the historical predecessor. The
 [unified controller](unified-controller.md) is implemented in this checkout
 and replaces the independent units with one notify/watchdog service and
 failure cleanup. It was activated on `host-node1` on 2026-12-15; boot startup
-remains disabled. The description below records the old four-unit behavior,
+was subsequently enabled. The description below records the old four-unit behavior,
 not current installation instructions. Unit definitions are installed
 directly in `/etc/systemd/system/`, with source versions in repository
 `configs/` and no additional installed staging copies.

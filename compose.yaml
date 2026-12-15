@@ -19,6 +19,12 @@ services:
         target: /backup-repositories
         bind:
           create_host_path: false
+      - type: bind
+        source: ${DUPLICATI_SSH_CREDENTIALS_ROOT:?Set DUPLICATI_SSH_CREDENTIALS_ROOT in configs/compose.env}
+        target: /ssh-backup-credentials
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       intinfra:
         ipv4_address: ${DUPLICATI_IPV4:?Set DUPLICATI_IPV4 in configs/compose.env}
@@ -26,6 +32,8 @@ services:
         gw_priority: 1
       hostbridge:
         ipv4_address: ${DUPLICATI_HOST_BRIDGE_IPV4:?Set DUPLICATI_HOST_BRIDGE_IPV4 in configs/compose.env}
+    extra_hosts:
+      host-node1.bridge: ${HOST_NODE1_BRIDGE_IPV4:-172.30.255.1}
     restart: "no"
 
 networks:

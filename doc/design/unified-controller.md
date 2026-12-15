@@ -1,7 +1,7 @@
 # Unified Duplicati controller
 
 Status: core and manual rotation implemented; controller activated on
-`host-node1` on 2026-12-15. Boot startup remains disabled. Local tests and
+`host-node1` on 2026-12-15, with boot startup subsequently enabled. Local tests and
 successful startup do not replace the live acceptance gates in the plan.
 See the [plan](../plans/unified-controller.md),
 [predecessor guard](systemd-storage-guard.md) and

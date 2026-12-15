@@ -1,0 +1,16 @@
+# Reviewed configuration for tools/setup-ssh-backup.sh and the root dump
+# wrapper. Copy to configs/ssh-backup.conf and adapt. POSIX shell syntax;
+# paths must be absolute and must not contain spaces.
+
+# Directories whose contents the SFTP user may read (recursively, read-only).
+READ_PATHS="/data/docker/samba-fs/backup /data/file-storage /data/mass-storage /data/samba-ad-dc/backup"
+
+# Top-level source directories that receive permissions.facl and
+# permissions.xattr. These must not be Samba shares themselves.
+DUMP_PATHS="/data/file-storage /data/mass-storage"
+
+# Optional sshd "from=" pattern list for the keys, e.g. "172.30.255.13".
+# Leave empty when the client address is not known or stable (for example
+# connections from other hosts or through NAT); restrict access with a
+# firewall instead.
+ALLOWED_FROM=""
