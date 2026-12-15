@@ -21,10 +21,11 @@ removed on 2026-12-15 after verifying identical installed units. No services
 were enabled, stopped or restarted.
 
 The [unified-controller plan](doc/plans/unified-controller.md) and
-[initial design](doc/design/unified-controller.md) describe replacing separate
-guard/monitor and rotation lifecycle owners with one controller. This is
-design work only; current service behavior and manual rotation restrictions
-remain unchanged.
+[design](doc/design/unified-controller.md) describe the core controller now
+implemented in this checkout: one service owns startup, storage monitoring,
+shutdown and manually requested rotation. **It is not deployed on
+`host-node1`.** The installed four-unit guard remains the previous version;
+do not combine it with the new controller or bypass standalone exclusions.
 
 The entry point is `tools/duplicati_manager.py`. Installed Compose and
 configuration files reside directly at `/etc/duplicati-backup/compose.yaml`,
@@ -48,9 +49,34 @@ The unfinished rotation API client has successfully retrieved authenticated
 status twice over the host bridge, rotating its refresh credentials each time.
 The manual runner uses this client. One manual PoC copy completed on a
 real disk; independent restore, interruption recovery and the new root-source
-mode remain unverified. No rotation timer or service is installed.
+mode remain unverified. No rotation schedule or exchange monitor is installed.
 
-### Manual disposable rotation
+### Controller-managed disposable rotation
+
+After the [controller installation and cutover](#unified-systemd-controller),
+use the installed manager while `duplicati.service` is running:
+
+```sh
+python3 tools/rotation_manual.py list
+sudo -A python3 /usr/local/lib/duplicati-backup/duplicati_manager.py status
+sudo -A python3 /usr/local/lib/duplicati-backup/duplicati_manager.py rotate \
+  --disk ENROLLED-LUKS-UUID --disposable --confirm-root-mirror --wait
+```
+
+Acceptance returns an operation ID, not success. Without `--wait` the CLI
+returns immediately; use status and journald to follow the operation.
+With `--wait`, copy progress appears on stderr and the final status is
+printed as JSON; failed, skipped or interrupted operations exit nonzero.
+Only the latest operation is retained in status. Duplicate requests are
+rejected, not queued; busy or paused Duplicati skips the operation.
+Scheduling, automatic disk selection/exchange and off-host alerts are deferred.
+
+The controller continues checking internal storage during copies. Its worker
+uses the existing snapshots, journal, progress reporting and disk cleanup,
+but delegates container stop/restart to the controller. Do not use Duplicati
+or independent repository writers during the snapshot window.
+
+### Standalone disposable rotation and offline recovery
 
 Review the [design](doc/design/external-disk-rotation.md) and verify both
 disk and source identities before a test. The runner temporarily stops
@@ -58,7 +84,9 @@ Duplicati and writes to the selected external disk. It neither formats nor
 enrolls disks. Do not use Duplicati, run independent repository writers,
 change mounts or start the storage guard during a run. The API's idle check
 is not a global writer lock. The storage guard and monitor must be inactive
-and disabled.
+and disabled. The unified controller must also be stopped; these standalone
+commands are not the controller request interface. Stop services only with
+approval and account for their container-stop behavior.
 
 1. Merge `state_directory`, `source` and `api` from the
    [example](configs/rotation.json.example) into the existing root-owned
@@ -72,7 +100,8 @@ and disabled.
    or incomplete copy needs recovery:
 
    ```sh
-   sudo -A install -d -o root -g root -m 0700 /var/lib/duplicati-backup/rotation
+   sudo -A install -d -o root -g root -m 0700 \
+     /var/lib/duplicati-backup /var/lib/duplicati-backup/rotation
    sudo -A python3 tools/rotation_manual.py init \
      --config /etc/duplicati-backup/rotation.json
    ```
@@ -715,22 +744,42 @@ Compose may recreate the container if its configuration or image changed.
 The key is supplied as a container environment variable and remains visible
 to privileged Docker users.
 
-## Optional systemd storage guard
+## Unified systemd controller
 
-The [guard design](doc/design/systemd-storage-guard.md) and
-[plan](doc/plans/systemd-storage-guard.md) describe the PoC's startup guard
-and 60-second monitor. They check the two paths and single-device Btrfs
-filesystems documented above, probe the backing device UUIDs read-only,
-and verify the running container's bind mounts and restart policy. A failed
-check attempts to stop Duplicati, including any running backup or restore.
-Failures are recorded in systemd and the journal; no remote alert is sent.
+The [controller design](doc/design/unified-controller.md) and
+[plan](doc/plans/unified-controller.md) replace the separate guard,
+monitor/timer and emergency units with one long-running `duplicati.service`.
+This checkout implements the core and manual rotation, not scheduled
+rotation, exchange monitoring or remote notifications. Live failure-injection
+and independent restore acceptance tests remain outstanding.
 
-The guard takes the bind sources from the resolved Compose configuration.
+The manager validates the two single-device Btrfs bind sources, backing
+device UUIDs, filesystem roots, source subvolume identity and container binds.
+It adopts an already matching running container without recreating it,
+starts a matching stopped container, or creates a missing container using
+the existing key and locally available image (`--pull never`).
+Unexpected exit, container replacement or storage failure latches a durable
+fault; healthy later checks and service restarts do not clear it.
+
+Checks run every 60 seconds with a 60-second probe deadline. Separate
+supervised helpers keep the CLI and watchdog responsive during Docker
+commands, scans and copying. The systemd watchdog is 180 seconds;
+`ExecStopPost` independently attempts a graceful stop after controller
+failure. Docker stop uses `--time -1` with a 120-second command deadline:
+there is no forced-container-kill fallback. A timeout does not establish
+that Docker stopped the container. Faulted controllers retry stopping,
+and report unconfirmed stops in journald. A failed Docker daemon or blocked
+kernel can still prevent stopping writers.
+
+### Initial installation
+
+Use Python 3.11 or later and the existing Docker Compose, Btrfs, LUKS and
+rsync prerequisites. The manager takes bind sources from resolved Compose.
 Set the expected UUID and Btrfs filesystem root for each source in
 `configs/compose.env` using `DUPLICATI_DATA_FILESYSTEM_UUID` and
 `DUPLICATI_DATA_FILESYSTEM_ROOT` for `/data`, and
 `BACKUP_REPOSITORY_FILESYSTEM_UUID` and `BACKUP_REPOSITORY_FILESYSTEM_ROOT`
-for `/backup-repositories`. These settings are required by the guard;
+for `/backup-repositories`. These settings are required by the manager;
 missing or invalid values prevent startup. Review the identity settings
 independently when changing a path so that a wrong filesystem cannot be
 accepted.
@@ -739,19 +788,27 @@ Before installation, copy `configs/manager.json.example` to
 `configs/manager.json` and set `project` to the exact Compose project name and
 `settings_key` to the absolute path of the intended key. The key must be
 a nonempty root-owned private regular file, with trusted parent directories
-and no symlinks. The guard reads this separate configuration for all actions,
-including stopping on a Compose error. It must not be changed while the
-service or monitor is active; a changed project can leave the old container
-unmanaged. Missing or invalid guard configuration also prevents identifying
+and no symlinks. The manager reads this separate configuration for lifecycle
+actions, including stopping on a Compose error. It must not be changed while
+the service is active; a changed project can leave the old container
+unmanaged. Missing or invalid manager configuration also prevents identifying
 the container to stop. Keep the existing key for an existing database; use a
 separately secured new key only for a new independent database.
+
+Also prepare the root-owned private `/etc/duplicati-backup/rotation.json`
+from the [example](configs/rotation.json.example), preserving existing
+enrollment, and initialize its journal/state directory **only for a new
+installation**, as described under standalone rotation. Manager and rotation
+project, source and data binds must agree. Configure API authentication
+before requesting rotation. Existing source markers, unfinished journal
+transactions or external mounts/mappers block startup for investigation.
 
 The install helper snapshots `compose.yaml`, `configs/compose.env` and
 `configs/manager.json` under
 root-owned `/etc/duplicati-backup`; it does not use subsequent checkout
 edits automatically. Review those files before installation: the privileged
 service trusts the installed Compose configuration. The helper also installs
-the Python tools under `/usr/local/lib/duplicati-backup`, units directly under
+the Python tools under `/usr/local/lib/duplicati-backup`, one unit directly under
 `/etc/systemd/system/` (no additional installed staging copies or application
 directory symlinks),
 reloads systemd, and refuses to overwrite an
@@ -762,46 +819,104 @@ the key, enables units or starts containers.
 After review and explicit host-change approval, from the deployment checkout:
 
 ```sh
-sudo sh tools/install-systemd.sh
+sudo -A sh tools/install-systemd.sh
 ```
 
-To enable startup and monitoring at boot, then activate them now, obtain
+To enable the controller at boot and activate it now, obtain
 approval and confirm no backup, restore or maintenance is running first:
 
 ```sh
-sudo systemctl enable duplicati.service duplicati-monitor.timer
-sudo systemctl start duplicati-monitor.timer
-sudo systemctl start duplicati.service
+sudo -A systemctl enable duplicati.service
+sudo -A systemctl start duplicati.service
 ```
 
-Activating the timer can immediately stop a running PoC if a check fails.
-Starting the guarded service recreates the container and requires the image
-already to be available locally (`--pull never`). It uses the existing key.
-Before enabling boot startup, verify that the external Docker network exists
-and the key and both mounts are available after a reboot.
+Do not install or activate the removed monitor/timer/emergency units.
+Startup may stop an existing container if validation fails. Before enabling
+boot startup, verify the external Docker networks, key, required configuration
+and both mounts are available after reboot. Existing hosts must use the
+reviewed cutover below rather than the initial installer.
 
 Check status and failures with:
 
 ```sh
-systemctl status duplicati.service duplicati-monitor.timer \
-  duplicati-monitor.service duplicati-emergency.service
-journalctl -u duplicati.service -u duplicati-monitor.service \
-  -u duplicati-emergency.service
+systemctl status duplicati.service
+journalctl -u duplicati.service
+sudo -A python3 /usr/local/lib/duplicati-backup/duplicati_manager.py status
 ```
 
-After a failure, inspect the journal and storage, correct the cause and
-verify both mount identities before an approved
-`sudo systemctl restart duplicati.service`. A healthy later check does
-not automatically restart Duplicati. For an update, stop and disable the units with approval, verify the old
-container has stopped, review and remove the installed snapshot and four
-units, run `systemctl daemon-reload`, then reinstall and re-enable
-deliberately. Existing installations must provide `configs/manager.json`
-before reinstalling. Never remove the settings key as part of this procedure.
+Status includes the latest operation's disk, phase, estimated percentage,
+progress text and error, the pinned container ID and expected container
+state (`unknown` when faulted), and the fault reason. It is not a live Docker
+query or proof of safe removal. Read-only status still requires root. The
+socket is private at `/run/duplicati-backup/control.sock`; durable fault and
+operation evidence is in `/var/lib/duplicati-backup/controller.json`.
+
+### Shutdown and fault recovery
+
+Use an approved `sudo -A systemctl stop duplicati.service` for normal shutdown.
+This stops Duplicati gracefully. Interrupting rotation records a fault and
+leaves recovery evidence; it does not blindly replay a journal or unmount an
+uncertain disk. Never remove a disk merely because the service stopped.
+
+After failure, inspect journald, mount identities, container state, host/disk
+journals, source-operation marker and external mappings. Stop the controller
+with approval before standalone recovery. Resolve source state explicitly;
+use `recover-external` only for a verified external transaction. Do not delete
+markers, reinitialize journals or restore old API credentials to bypass errors.
+If the socket is unavailable, inspect the durable state and journald offline.
+
+After recovery, the offline reset requires valid source/container identities,
+no source marker or pending transaction, and no configured external mount or
+rotation mapper. It never starts the container:
+
+```sh
+sudo -A python3 /usr/local/lib/duplicati-backup/duplicati_manager.py reset-fault
+# Only after reviewing recovery and approving startup:
+sudo -A systemctl start duplicati.service
+```
+
+A crash or interrupted shutdown latches on the next start even if the
+previous state only said `running`. Preparation also takes the manager
+ownership lock, so stop the controller before enrolling disks. Its private
+`/var/lib/duplicati-backup` parent must already exist (the installer creates
+it). Inspection/restore/export retain the rotation operation lock; do not
+start new rotation requests while using external disks for recovery.
+
+### Upgrading from the four-unit guard
+
+This is a reviewed manual cutover, not an automatically executed migration.
+Obtain separate host-change approval; current `host-node1` is not cut over.
+
+1. Quiesce Duplicati jobs and other tools. Preserve a protected recovery copy
+   of installed tools, configuration and units; record container identity,
+   enrolled disks and journal continuity without displaying secrets.
+2. Verify no unresolved source marker, external transaction, mount or mapper.
+   Stop and disable the old guard/monitor/timer deliberately; account for the
+   old service's container-stop side effect. Ensure the emergency unit is
+   inactive too. Do not run both lifecycle owners.
+3. If necessary, apply the historical layout migration below. Preserve keys,
+   enrollment, API state and all journals. Install a compatible snapshot of
+   **all** Python helpers, including `duplicati_controller.py`, and replace
+   `/etc/systemd/system/duplicati.service` with the reviewed new unit. Remove
+   only the three obsolete monitor/timer/emergency unit definitions and their
+   obsolete enablement links. Keep the existing `guard.lock` name.
+   The initial installer refuses to overwrite an existing setup.
+4. Run `systemctl daemon-reload`, verify the unit and read-only identity/config
+   checks, then activate only with approval. Test adoption, planned stop,
+   fault handling and watchdog cleanup on disposable workloads before boot
+   enablement or trusting rotation. Verify an independent Duplicati restore.
+5. Keep rollback code/configuration protected. Never roll back durable
+   journals or rotating API credentials blindly; newer fault/source evidence
+   must be investigated before any rollback startup.
+
+For later updates, stop the controller and coordinate all offline tools
+before replacing the compatible snapshot. Never remove settings keys as
+part of an update.
 
 ### Upgrading the manager layout
 
-This rename does not implement the future unified controller: the existing
-start, stop, monitor and emergency-stop actions and four units remain.
+This historical migration preceded the unified controller. It only renamed
+the old four-unit implementation; perform the controller cutover above too.
 Use `duplicati_manager.py` instead of `duplicati_guard.py`. No compatibility
 wrapper or old-path fallback is installed. The existing `guard.lock` is
 deliberately retained to preserve cross-process exclusion during the rename.
@@ -819,8 +934,8 @@ without approval: its stop action stops Duplicati.
    `configs/manager.json`, preserving its contents and private permissions.
    Remove the old directory only when empty. Preserve all keys, API state,
    rotation configuration, locks and journals in place.
-3. Install a reviewed compatible snapshot of all Python helpers, including
-   `duplicati_manager.py`, and update the three service command paths.
+3. Install a reviewed compatible snapshot of all Python helpers and update
+   unit commands together, using the controller cutover above for current code.
    Remove the obsolete installed `duplicati_guard.py` only after its users
    have been updated. Keep unit files only in `/etc/systemd/system/`.
    The initial installer deliberately refuses to overwrite an existing
@@ -836,12 +951,12 @@ without approval: its stop action stops Duplicati.
    must be deliberately adapted when restoring; do not restore old rotating
    API credentials automatically.
 
-The guard is not a general disk health check: the device can fail between
+The controller is not a general disk health check: the device can fail between
 checks or stay visible while reads and writes fail. A blocked kernel I/O
 operation can delay monitoring. Stop attempts can fail if Docker is
 unavailable; investigate failures promptly. Direct Docker/Compose starts
 bypass the startup check, and Docker restart policies must remain disabled.
-The monitor does not supervise backup success or report to another machine.
+It does not supervise backup success or report to another machine.
 
 ## Network inventory
 

@@ -197,6 +197,35 @@ class RotationSourceTests(unittest.TestCase):
         self.assertIn("resume", self.events)
         self.assertFalse((self.state / "source-operation.json").exists())
 
+    def test_managed_snapshot_requests_lifecycle_instead_of_direct_docker_commands(self):
+        lifecycle = MagicMock()
+        lifecycle.stop.side_effect = lambda _: setattr(self.source.container, "running", False)
+        lifecycle.restart.side_effect = lambda _: setattr(self.source.container, "running", True)
+        self.source.lifecycle = lifecycle
+        with self.mocked_commands():
+            with self.source.capture():
+                self.assertTrue(self.source.container.running)
+        lifecycle.stop.assert_called_once_with(CONTAINER)
+        lifecycle.restart.assert_called_once_with(CONTAINER)
+        self.assertNotIn("guard check", self.events)
+        self.assertFalse(any(isinstance(event, tuple) and event[0] == "docker" for event in self.events))
+        lifecycle.checkpoint.assert_any_call("copying")
+
+    def test_managed_fault_before_restart_preserves_marker_and_stopped_container(self):
+        lifecycle = MagicMock()
+        lifecycle.stop.side_effect = lambda _: setattr(self.source.container, "running", False)
+        def checkpoint(phase):
+            if phase == "restarting":
+                raise source_module.RotationSourceError("controller faulted")
+        lifecycle.checkpoint.side_effect = checkpoint
+        self.source.lifecycle = lifecycle
+        with self.mocked_commands(), self.assertRaisesRegex(source_module.RotationSourceError, "controller faulted"):
+            with self.source.capture():
+                self.fail("unexpected copy")
+        lifecycle.restart.assert_not_called()
+        self.assertFalse(self.source.container.running)
+        self.assertTrue((self.state / "source-operation.json").exists())
+
     def test_root_source_snapshots_and_copies_subvolume_root(self):
         self.source.config["repository"] = "*"
         self.source.root_source = True

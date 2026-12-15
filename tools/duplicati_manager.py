@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Manage the host-local Duplicati container and validate its storage."""
 
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -178,26 +177,6 @@ def check_containers(containers, expected_mounts):
             raise GuardError("Running container has an unsafe Docker restart policy")
 
 
-def stop_containers():
-    containers = running_containers()
-    if containers:
-        run(["docker", "stop", "--time", "10", *containers], timeout=60)
-
-
-def emergency_stop():
-    errors = []
-    try:
-        run(["systemctl", "--no-block", "stop", "duplicati.service"])
-    except GuardError as exc:
-        errors.append(f"could not stop Duplicati unit: {exc}")
-    try:
-        stop_containers()
-    except GuardError as exc:
-        errors.append(f"could not stop Duplicati container: {exc}")
-    if errors:
-        raise GuardError("; ".join(errors))
-
-
 def validate():
     mounts = check_configuration()
     check_mounts(mounts)
@@ -230,58 +209,9 @@ def read_settings_key():
     return key
 
 
-def start():
-    validate()
-    key = read_settings_key()
-    env = {**BASE_ENV, "DUPLICATI_SETTINGS_ENCRYPTION_KEY": key}
-    run(compose_args() + ["up", "-d", "--force-recreate", "--no-deps", "--pull", "never", "duplicati"],
-        env=env, timeout=180)
-    validate()
-    if len(running_containers()) != 1:
-        raise GuardError("Duplicati container did not remain running after startup")
-
-
-def locked_run(action):
-    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
-    try:
-        fd = os.open(LOCK, flags, 0o600)
-        with os.fdopen(fd, "r+") as lock:
-            metadata = os.fstat(lock.fileno())
-            if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0:
-                raise GuardError("Guard lock is not a root-owned regular file")
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if action == "stop":
-                stop_containers()
-                return
-            try:
-                if action == "start":
-                    start()
-                else:
-                    validate()
-            except GuardError:
-                try:
-                    stop_containers()
-                except GuardError as stop_error:
-                    print(f"ERROR: could not stop Duplicati: {stop_error}", file=sys.stderr)
-                raise
-    except OSError as exc:
-        raise GuardError(f"Guard lock failed: {exc}") from exc
-
-
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ("start", "monitor", "stop", "emergency-stop"):
-        print("Usage: duplicati_manager.py {start|monitor|stop|emergency-stop}", file=sys.stderr)
-        return 2
-    try:
-        load_manager_configuration()
-        if sys.argv[1] == "emergency-stop":
-            emergency_stop()
-        else:
-            locked_run(sys.argv[1])
-    except GuardError as exc:
-        print(f"ERROR: Duplicati guard: {exc}", file=sys.stderr)
-        return 1
-    return 0
+    from duplicati_controller import cli
+    return cli()
 
 
 if __name__ == "__main__":

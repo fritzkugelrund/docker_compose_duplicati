@@ -44,13 +44,14 @@ def _uuid(value):
     return normalized
 
 
-def run(args):
+def run(args, *, timeout=120):
     try:
         result = subprocess.run(
             args, check=False, text=True, capture_output=True,
+            timeout=timeout,
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"},
         )
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise ExternalCopyError(f"Cannot execute {args[0]}: {exc}") from exc
     if result.returncode:
         detail = result.stderr.strip()
@@ -84,7 +85,8 @@ class RsyncProgress:
     def estimate(self):
         print("Estimating data to transfer; this may take some time...", file=sys.stderr, flush=True)
         for command in self.commands:
-            output = self.runner(self._options(command, "--dry-run", "--stats", "--no-inc-recursive"))
+            command = self._options(command, "--dry-run", "--stats", "--no-inc-recursive")
+            output = self.runner(command, timeout=None) if self.runner is run else self.runner(command)
             sizes = [size for line in output.splitlines() if (size := self._size(line)) is not None]
             if len(sizes) != 1:
                 raise ExternalCopyError("Cannot determine rsync transfer estimate")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verified Duplicati API access for the unfinished rotation service."""
+"""Verified Duplicati API access for rotation."""
 
 import argparse
 from contextlib import contextmanager
@@ -382,7 +382,7 @@ class DuplicatiAPI:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Manage authentication for the unfinished rotation client")
+    parser = argparse.ArgumentParser(description="Manage authentication for the rotation client")
     parser.add_argument("command", choices=["login", "status"], help="log in interactively or check server status")
     parser.add_argument("--url", required=True, help="HTTPS origin matching the Duplicati certificate")
     parser.add_argument("--connect-ip", help="literal TCP destination IP, without changing HTTPS identity")
@@ -401,7 +401,7 @@ def main():
         if args.command == "login":
             password = getpass.getpass("Duplicati UI password: ")
             client.login(password, replace=args.replace)
-            print("Refresh credentials saved. The rotation service is not yet implemented.")
+            print("Refresh credentials saved. Scheduled rotation is not implemented.")
         else:
             state, idle = client.status()
             print(json.dumps({"program_state": state, "idle": idle}))

@@ -1,8 +1,9 @@
 # Unified Duplicati controller
 
-Status: architecture approved; no controller implementation or deployment.
+Status: core and manual rotation implemented; not deployed. Local tests do
+not replace the live acceptance gates in the plan.
 See the [plan](../plans/unified-controller.md),
-[current guard](systemd-storage-guard.md) and
+[predecessor guard](systemd-storage-guard.md) and
 [rotation design](external-disk-rotation.md).
 
 ## Accepted direction
@@ -20,23 +21,22 @@ See the [plan](../plans/unified-controller.md),
   `/var/lib/duplicati-backup`. Checkout changes do not update installed code.
 - The entry point is named `duplicati_manager.py`. Compose and `configs/`
   reside directly below `/etc/duplicati-backup`, with project/key selection
-  in `configs/manager.json`. This preparatory rename does not implement the
-  daemon or change the current four-unit lifecycle behavior.
-- The current four-unit guard remains unchanged until a tested replacement
-  is deployed. Current manual rotation still requires it to be inactive and
-  disabled. Do not enable both and assume this design supplies coordination.
+  in `configs/manager.json`.
+- The host's installed four-unit guard remains the previous version until
+  approved cutover. Standalone manual rotation still requires inactive,
+  disabled guards; managed requests use the new controller. Never run both.
 
-## Proposed runtime layout
+## Runtime layout
 
 | Component | Role |
 | --- | --- |
 | `duplicati.service` | Long-running controller, guarded startup, monitoring and lifecycle coordination |
-| Local CLI | Query status and request rotation, exchange hold or controlled lifecycle operations |
-| Optional rotation timer and trigger service | Submit a scheduled request; never manipulate Docker or mount disks themselves |
+| Local CLI | Query status, request manual rotation and reset faults offline |
+| Deferred rotation timer/exchange monitor | Future requests only; never manipulate Docker or mount disks themselves |
 | Failure-cleanup helper | Bounded independent stop attempt if the controller fails; not another normal lifecycle owner |
 
-The controller replaces the monitor service/timer and, after equivalent
-failure coverage is tested, the separate emergency service. Keep Docker's
+The core replaces the monitor service/timer and separate emergency service
+with one notify/watchdog service and independent failure cleanup. Keep Docker's
 restart policy `no`. A controller restart must inspect durable evidence
 before adopting or starting a container, never force-recreate it blindly.
 Explicit image upgrades remain separate, reviewed operations.
@@ -44,13 +44,14 @@ Explicit image upgrades remain separate, reviewed operations.
 Use a root-only Unix socket under `/run/duplicati-backup/` for local requests.
 Requests should return accepted/rejected status and an operation identifier;
 acceptance is not completion. Status must expose the current phase,
-container state, fault reason, disk identity, copy progress and unresolved
-recovery evidence without secrets. Do not accept arbitrary shell commands
+expected container state, fault reason, disk identity and copy progress
+without secrets. Durable fault, source-marker and journal evidence must also
+be inspected offline after failure. Do not accept arbitrary shell commands
 or caller-supplied privileged paths. No network API is needed.
 
 ## Lifecycle and concurrency
 
-The proposed normal sequence is:
+The normal sequence is:
 
 ```text
 validate/adopt or start -> running and monitored
@@ -66,9 +67,11 @@ visible fault, not a successful monitor check.
 
 Preserve the rotation operation lock across the full rotation/recovery run.
 Use one controller-owned lifecycle arbiter for normal start/stop/restart
-decisions; define and test lock ordering before implementation. Never hold
+decisions. The controller owns `guard.lock` for its lifetime; its worker
+holds the operation lock across rotation and requests lifecycle actions
+over an inherited channel. Never hold
 a lock while waiting for a worker that needs it to finish. The controller
-must remain responsive to monitoring and exchange holds during a long scan,
+must remain responsive to monitoring and status during a long scan,
 copy or Docker operation, using supervised workers and bounded commands.
 
 Persist source-operation intent before side effects. Keep host and disk
@@ -90,7 +93,7 @@ before every restart. External-disk failure alone must not unnecessarily
 stop healthy internal backups. Report failed rollback/unmount explicitly;
 never report safe removal while I/O or mappings remain unresolved.
 
-The daemon must not be its own only failure safeguard. Proposed systemd
+The daemon must not be its own only failure safeguard. The systemd
 integration uses readiness/watchdog notification and `ExecStopPost=` running
 an independent bounded cleanup helper. That helper must not depend on the
 controller socket, request a stop of its own unit, or block on a lock held by
@@ -103,7 +106,7 @@ or lifecycle commands running unnoticed. Cleanup must not blindly unmount a
 disk or replay a journal when worker state is unknown. A systemd timeout or
 failed Docker connection cannot guarantee the container stopped.
 
-## Scheduling and exchange
+## Deferred scheduling and exchange requirements
 
 Scheduled requests use the same path as manual requests and recheck
 eligibility at execution time. Skip missed schedules and do not trigger
@@ -123,15 +126,45 @@ the shared operation lock. Preparation remains a separate destructive,
 interactively confirmed tool. Controller ownership must prevent competing
 operations from being launched through legacy commands.
 
-## Cutover and unresolved decisions
+## Core implementation decisions (2026-12-15)
 
-Before implementation, agree on:
+The owner selected the core controller first, with manual rotation and local
+status. Scheduling, exchange monitoring and off-host notifications remain
+separate work. Storage checks run every 60 seconds with a 60-second probe
+deadline; the systemd watchdog budget is 180 seconds. Graceful Docker stop
+commands have a 120-second deadline and use `--time -1`: terminating a hung
+Docker client does not force-kill Duplicati or establish that it stopped.
+Unexpected exits and uncertain source transitions latch a durable fault.
+Recovery requires stopping the service, inspecting/recovering storage and
+journals, then explicitly resetting the fault offline.
+While a bounded probe or stop is pending, an independent event-loop heartbeat
+continues every 15 seconds. It stops if the monitoring task exits. A blocked
+event loop or dead monitor therefore cannot keep the watchdog satisfied.
+No automatic controller or container restart is configured.
 
-- Graceful shutdown deadline and operator escalation when Docker or Duplicati
-  hangs; do not introduce a silent forced kill into rotation.
-- Initial monitor interval, watchdog budget and whether an unexpected
-  container exit permits any bounded automatic restart. The safe initial
-  proposal is a latched fault requiring explicit operator recovery.
+The controller holds the existing `guard.lock` for its lifetime. Rotation
+runs in a supervised process group, holds the existing operation lock, and
+requests source stop/restart through a private inherited socket. Only the
+controller performs those lifecycle commands. A latched fault or shutdown
+rejects further lifecycle requests. The main event loop stays responsive
+while separate bounded processes probe storage or run Docker commands.
+Systemd kills the entire service control group on failure before independent
+`ExecStopPost` cleanup; the cleanup helper never waits for the controller
+socket or its lifecycle lock. Aborted workers leave recovery evidence.
+Preparation takes the ownership lock too and is offline-only. Inspection,
+restore and recovery export continue using the shared operation lock.
+
+The root-only CLI offers `status`, `rotate`, and offline `reset-fault`;
+`systemctl stop` is the normal shutdown interface. Rotation requests require
+an explicit enrolled disk UUID, disposable-media acknowledgement and root
+mirror acknowledgement where applicable. Acceptance returns an operation
+ID, not success; `--wait` follows it to completion. Busy/paused Duplicati is
+reported as a skipped operation without queuing a retry.
+
+## Cutover and later decisions
+
+Before later scheduling/notification work, agree on:
+
 - Notification destination for faults; journald and local status alone do
   not provide off-host alerting.
 - Schedule, disk-selection policy and external command names/schema.

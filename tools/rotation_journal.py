@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Durable external-copy state for the unfinished rotation service."""
+"""Durable external-copy state for rotation."""
 
 from contextlib import contextmanager
 import fcntl

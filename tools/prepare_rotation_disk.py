@@ -232,7 +232,8 @@ It creates a per-disk host key, prompts for a separate recovery passphrase,
 temporarily mounts the filesystem, and records the LUKS, filesystem and
 current- and journal-subvolume UUIDs in the configuration.
 
-The rotation service is not implemented. Use this prototype only with
+Scheduled rotation is not implemented. Stop the manager before preparation.
+Use this prototype only with
 disposable test disks; do not rely on it for production backups.""",
     )
     parser.add_argument("disk", help="unmounted whole disk without partitions to erase and prepare")
@@ -241,9 +242,12 @@ disposable test disks; do not rely on it for production backups.""",
     parser.add_argument("--key-dir", type=Path, default=Path("/etc/duplicati-backup/private/rotation"),
                         help="existing root-owned private directory for per-disk keys")
     args = parser.parse_args()
+    from duplicati_controller import ownership
+    from duplicati_manager import GuardError
     try:
-        prepare(args.disk, args.config, args.key_dir)
-    except (PreparationError, EOFError, KeyboardInterrupt) as exc:
+        with ownership():
+            prepare(args.disk, args.config, args.key_dir)
+    except (PreparationError, GuardError, OSError, EOFError, KeyboardInterrupt) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     return 0

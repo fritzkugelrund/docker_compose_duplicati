@@ -151,7 +151,7 @@ class DuplicatiContainer:
             raise RotationSourceError("Invalid Duplicati container identity")
         if container != self.config["container"] and identity != container:
             raise RotationSourceError("Duplicati container identity changed")
-        if self._inspect(identity, ".State.Running") is not running:
+        if running is not None and self._inspect(identity, ".State.Running") is not running:
             raise RotationSourceError("Duplicati container has an unexpected running state")
         if self._inspect(identity, ".HostConfig.RestartPolicy.Name") != "no":
             raise RotationSourceError("Duplicati container restart policy must be no")
@@ -187,7 +187,7 @@ class DuplicatiContainer:
 
 
 class SourceSnapshot:
-    def __init__(self, config, api, state_directory):
+    def __init__(self, config, api, state_directory, *, lifecycle=None):
         self.config = config
         self.api = api
         self.parent = Path(config["source_parent"])
@@ -195,6 +195,13 @@ class SourceSnapshot:
         self.repository = self.parent if self.root_source else self.parent / config["repository"]
         self.container = DuplicatiContainer(config, self.repository)
         self.marker = CredentialStore(Path(state_directory) / "source-operation.json")
+        self.lifecycle = lifecycle
+
+    def coordinate(self, phase):
+        if self.lifecycle is None:
+            self.container.guards_inactive()
+        else:
+            self.lifecycle.checkpoint(phase)
 
     def verify_storage(self):
         try:
@@ -228,7 +235,7 @@ class SourceSnapshot:
     @contextmanager
     def capture(self):
         self.verify_storage()
-        self.container.guards_inactive()
+        self.coordinate("preflight")
         identity = self.container.inspect(self.config["container"], True)
         state, idle = self.api.status()
         if state != "Running" or not idle:
@@ -251,18 +258,21 @@ class SourceSnapshot:
                 marker["phase"] = "paused"
                 self.marker.write(directory, marker)
                 self.verify_storage()
-                self.container.guards_inactive()
+                self.coordinate("pausing")
                 self.container.inspect(identity, True)
                 self.api.verify_paused_idle()
                 marker["phase"] = "stop-intent"
                 self.marker.write(directory, marker)
                 LOG.info("Gracefully stopping Duplicati")
-                run(["docker", "stop", "--time", "-1", identity])
+                if self.lifecycle is None:
+                    run(["docker", "stop", "--time", "-1", identity])
+                else:
+                    self.lifecycle.stop(identity)
                 self.container.inspect(identity, False)
                 stopped = True
                 try:
                     self.verify_storage()
-                    self.container.guards_inactive()
+                    self.coordinate("snapshotting")
                     _reject_nested(self.repository, root_subvolume=self.root_source)
                     if os.path.lexists(snapshot):
                         raise RotationSourceError("Source snapshot path already exists")
@@ -282,12 +292,15 @@ class SourceSnapshot:
                         original = sys.exc_info()[1]
                         try:
                             self.verify_storage()
-                            self.container.guards_inactive()
+                            self.coordinate("restarting")
                             self.container.inspect(identity, False)
                             marker["phase"] = "restart-intent"
                             self.marker.write(directory, marker)
                             LOG.info("Restarting Duplicati")
-                            run(["docker", "start", identity])
+                            if self.lifecycle is None:
+                                run(["docker", "start", identity])
+                            else:
+                                self.lifecycle.restart(identity)
                             self.container.inspect(identity, True)
                             self._ready()
                             state, _ = self.api.status()
@@ -301,11 +314,15 @@ class SourceSnapshot:
                         except (RotationAPIError, RotationSourceError, ExternalCopyError, OSError) as exc:
                             prefix = f"{original}; " if original is not None else ""
                             raise RotationSourceError(f"{prefix}Duplicati restart failed: {exc}") from exc
+                if self.lifecycle is not None:
+                    self.lifecycle.checkpoint("copying")
                 yield snapshot if self.root_source else snapshot / self.config["repository"]
             finally:
                 if restarted:
                     original = sys.exc_info()[1]
                     try:
+                        if self.lifecycle is not None:
+                            self.lifecycle.checkpoint("cleanup")
                         self.verify_storage()
                         if os.path.lexists(snapshot):
                             actual, parent, readonly = _subvolume(snapshot)

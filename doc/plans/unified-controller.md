@@ -1,6 +1,7 @@
 # Unified Duplicati controller
 
-Status: architecture approved; unified controller not implemented or deployed.
+Status: core/manual controller implemented and locally tested; not deployed.
+Scheduling, exchange monitoring and remote notifications are deferred.
 
 ## Goal and feasibility
 
@@ -12,7 +13,30 @@ recovery evidence, not a complete controller state machine.
 
 The owner approved this direction and a single installed unit location.
 See the [design](../design/unified-controller.md) for accepted boundaries,
-the proposed architecture and remaining decisions.
+the architecture, approved timing/failure policy and remaining decisions.
+
+## Repository implementation result
+
+- One notify/watchdog `duplicati.service`; obsolete monitor, timer and
+  emergency source units removed. Independent `ExecStopPost` cleanup remains.
+- `duplicati_manager.py` delegates to `duplicati_controller.py`, retaining
+  shared storage validators. Guarded adoption/start, continuous checks,
+  durable faults, bounded graceful stop and offline fault reset are implemented.
+- Root-only local IPC accepts one explicit enrolled-disk rotation at a time,
+  with operation IDs, status and optional waiting/progress. Managed workers
+  retain source/external journals and delegate container transitions to the
+  controller. Standalone exclusion remains; preparation is offline-only.
+- README documents initial installation, approved manual cutover and recovery.
+  Local tests exercise requests, process/socket communication, deadlines,
+  lifecycle races, faults and shutdown. Real Docker/Btrfs/LUKS and systemd
+  failure-injection tests below remain acceptance gates, not claimed results.
+
+Local validation: 180 helper tests passed, including real supervised Python
+processes, private socket communication, timeout reaping and worker cancellation.
+Installer shell syntax, offline `systemd-analyze verify`, CLI help and
+`git diff --check` passed. Pylance reports no diagnostics in the changed
+runtime modules checked. Python 3.11 syntax compatibility was checked; target
+host runtime behavior and service/device acceptance remain unverified.
 
 ## Work and acceptance gates
 

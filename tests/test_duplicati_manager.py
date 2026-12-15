@@ -73,9 +73,9 @@ class ConfigurationTests(unittest.TestCase):
                 guard.load_manager_configuration()
                 self.assertEqual(guard.PROJECT, "backup")
                 self.assertEqual(guard.KEY, Path("/etc/backup.key"))
-                with patch.object(guard, "run", side_effect=["id\n", ""]) as run:
-                    guard.stop_containers()
-                self.assertIn("label=com.docker.compose.project=backup", run.call_args_list[0].args[0])
+                with patch.object(guard, "run", return_value="id\n") as run:
+                    self.assertEqual(guard.running_containers(), ["id"])
+                self.assertIn("label=com.docker.compose.project=backup", run.call_args.args[0])
 
     def test_guard_configuration_rejects_invalid_project_and_key(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -237,97 +237,6 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(guard.GuardError):
                 guard.check_containers(["container"], MOUNTS)
 
-    def test_failed_monitor_and_start_stop_container(self):
-        with tempfile.TemporaryDirectory() as directory:
-            lock = Path(directory) / "guard.lock"
-            for action, failed_call in (("monitor", "validate"), ("start", "start")):
-                with self.subTest(action=action), patch.object(guard, "LOCK", lock):
-                    with patch.object(guard.os, "fstat") as fstat:
-                        fstat.return_value.st_uid = 0
-                        fstat.return_value.st_mode = 0o100600
-                        with patch.object(guard, failed_call, side_effect=guard.GuardError("failed")):
-                            with patch.object(guard, "stop_containers") as stop:
-                                with self.assertRaises(guard.GuardError):
-                                    guard.locked_run(action)
-                                stop.assert_called_once_with()
-
-    def test_start_rechecks_and_requires_running_container(self):
-        with tempfile.TemporaryDirectory() as directory:
-            key = Path(directory) / "key"
-            key.write_text("test-key\n", encoding="utf-8")
-            with patch.object(guard, "read_settings_key", return_value="test-key"), patch.object(guard, "validate") as validate:
-                with patch.object(guard, "run") as run, patch.object(guard, "running_containers", return_value=[]):
-                    with self.assertRaises(guard.GuardError):
-                        guard.start()
-                    self.assertEqual(validate.call_count, 2)
-                    self.assertEqual(run.call_args.kwargs["env"]["DUPLICATI_SETTINGS_ENCRYPTION_KEY"], "test-key")
-
-    def test_emergency_stop_attempts_container_even_if_systemctl_fails(self):
-        with patch.object(guard, "run", side_effect=guard.GuardError("systemctl unavailable")):
-            with patch.object(guard, "stop_containers") as stop:
-                with self.assertRaises(guard.GuardError):
-                    guard.emergency_stop()
-                stop.assert_called_once_with()
-
-    def test_emergency_stop_targets_guard_service(self):
-        with patch.object(guard, "run") as run, patch.object(guard, "stop_containers"):
-            guard.emergency_stop()
-        run.assert_called_once_with(["systemctl", "--no-block", "stop", "duplicati.service"])
-
-    def test_stop_targets_only_selected_running_containers(self):
-        with patch.object(guard, "run", side_effect=["abc123\n", ""]) as run:
-            guard.stop_containers()
-        self.assertIn(f"label=com.docker.compose.project={guard.PROJECT}", run.call_args_list[0].args[0])
-        self.assertEqual(run.call_args_list[1].args[0], ["docker", "stop", "--time", "10", "abc123"])
-
-    def test_start_validates_before_and_after_compose_up(self):
-        mounts = [
-            {"Type": "bind", "Source": source, "Destination": target}
-            for target, (source, _, _) in MOUNTS.items()
-        ]
-        identities = {
-            source: (uuid, fsroot, f"/dev/test{index}")
-            for index, (source, uuid, fsroot) in enumerate(MOUNTS.values())
-        }
-        state = {"started": False, "bad_mount": False, "up_calls": 0}
-
-        def fake_run(args, **_kwargs):
-            if args[0] == "findmnt":
-                source = args[args.index("--target") + 1]
-                uuid, fsroot, device = identities[source]
-                return json.dumps({"filesystems": [{
-                    "source": f"{device}[{fsroot}]", "fstype": "btrfs",
-                    "uuid": "wrong" if state["bad_mount"] else uuid, "fsroot": fsroot,
-                }]})
-            if args[0] == "blkid":
-                return next(uuid for uuid, _, device in identities.values() if device == args[-1])
-            if args[:2] == ["docker", "compose"] and "--environment" in args:
-                return compose_environment()
-            if args[:2] == ["docker", "compose"] and "config" in args:
-                return json.dumps(configuration())
-            if args[:2] == ["docker", "compose"] and "up" in args:
-                state["started"] = True
-                state["up_calls"] += 1
-                return ""
-            if args[:2] == ["docker", "ps"]:
-                return "container\n" if state["started"] else ""
-            if args[:2] == ["docker", "inspect"]:
-                return json.dumps(mounts) if "{{json .Mounts}}" in args else "no\n"
-            raise AssertionError(f"Unexpected command: {args}")
-
-        with tempfile.TemporaryDirectory() as directory:
-            key = Path(directory) / "key"
-            key.write_text("test-key\n", encoding="utf-8")
-            with patch.object(guard, "read_settings_key", return_value="test-key"), patch.object(Path, "is_dir", return_value=True):
-                with patch.object(Path, "is_block_device", return_value=True), patch.object(guard, "run", side_effect=fake_run):
-                    guard.start()
-                    self.assertEqual(state["up_calls"], 1)
-                    state["bad_mount"] = True
-                    with self.assertRaises(guard.GuardError):
-                        guard.start()
-                    self.assertEqual(state["up_calls"], 1)
-
-
 class InstallerTests(unittest.TestCase):
     def test_install_snapshot_without_enabling_and_refuse_overwrite(self):
         project = Path(__file__).resolve().parents[1]
@@ -338,8 +247,7 @@ class InstallerTests(unittest.TestCase):
                 (checkout / subdir).mkdir(parents=True)
             for relative in (
                 "compose.yaml", "configs/compose.env",
-                "configs/duplicati.service", "configs/duplicati-monitor.service",
-                "configs/duplicati-monitor.timer", "configs/duplicati-emergency.service",
+                "configs/duplicati.service",
             ):
                 shutil.copyfile(project / relative, checkout / relative)
             for path in (project / "tools").glob("*.py"):
@@ -381,10 +289,10 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((tool_dir / "duplicati_manager.py").is_file())
             self.assertFalse((tool_dir / "duplicati_guard.py").exists())
             self.assertTrue((tool_dir / "rotation_manual.py").is_file())
-            self.assertEqual(len(list(unit_dir.iterdir())), 4)
-            for name in ("duplicati.service", "duplicati-monitor.service", "duplicati-emergency.service"):
-                self.assertIn("/usr/local/lib/duplicati-backup/duplicati_manager.py",
-                              (unit_dir / name).read_text(encoding="utf-8"))
+            self.assertTrue((tool_dir / "duplicati_controller.py").is_file())
+            self.assertEqual(len(list(unit_dir.iterdir())), 1)
+            self.assertIn("/usr/local/lib/duplicati-backup/duplicati_manager.py serve",
+                          (unit_dir / "duplicati.service").read_text(encoding="utf-8"))
             second = subprocess.run(["sh", str(installer)], env=env, text=True, capture_output=True)
             self.assertNotEqual(second.returncode, 0)
             self.assertIn("Refusing to overwrite", second.stderr)

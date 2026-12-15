@@ -10,9 +10,10 @@ owner approval on 2026-12-14; retained keys remain in the current private
 directory. The rotation configuration targets the new container. The manager
 rename and compatible helper snapshot were deployed on 2026-12-15 without
 starting or enabling units or restarting the container.
-Rotation and the guard/monitor must not run concurrently. The proposed
-[unified controller](unified-controller.md) will replace that exclusion only
-after implementation and testing.
+On that installed version, rotation and the guard/monitor must not run
+concurrently. The [unified controller](unified-controller.md) is implemented
+in this checkout but not deployed; managed requests replace that exclusion
+only after approved cutover.
 
 Installed unit definitions live only in `/etc/systemd/system/`; repository
 sources remain in `configs/`. On 2026-12-15 the redundant
@@ -41,6 +42,7 @@ proposed tree is:
 
 /usr/local/lib/duplicati-backup/             root-owned installed tool snapshot
   duplicati_manager.py
+  duplicati_controller.py                    controller runtime and IPC
   rotation_manual.py                         and its imported helper modules
   inspect_rotation_disk.py
   prepare_rotation_disk.py
@@ -49,20 +51,26 @@ proposed tree is:
 
 /var/lib/duplicati-backup/                  root:root 0700
   guard.lock                                 retained cross-process lock name
+  controller.json                            durable controller/fault evidence
+  controller.json.lock
   rotation/rotation.json                     rotation journal, not configuration
   rotation/operation.lock
   rotation/source-operation.json             during an operation or if unresolved
   api/api-credentials.json                   rotating refresh token and nonce
   api/api-credentials.json.lock
   api/api-credentials.json.pending           during refresh or if it is uncertain
+
+/run/duplicati-backup/                       root:root 0700, systemd runtime
+  control.sock                               root-only manager requests, 0600
 ```
 
 The paths under `sources/` are reserved for host-side credentials when
 needed, not a claim that such credentials already exist. Inventory them
 before migration; do not silently move or duplicate container-managed
 credentials. Keep required systemd unit files in `/etc/systemd/system/`.
-Existing unit names remain unchanged; their commands will point to the
-installed tool snapshot. Tools are run via Python at their installed paths;
+The new controller uses only `duplicati.service`; the old monitor service,
+timer and emergency service are retired during approved cutover.
+Tools are run via Python at their installed paths;
 no new command aliases are required.
 
 The owner selected `duplicati_manager.py` and the flattened Compose/config
@@ -177,6 +185,6 @@ guards concurrently or change the configured project while either is active.
 After an approved cutover, validate mount identities, matching project,
 settings-key access, journal continuity, disk enrollment, API re-login if
 needed, unit paths and guard failure handling before enabling services.
-An independent restore test remains necessary. The current rotation
-prototype still requires the guard and monitor to be inactive and disabled
-during a manual rotation; changing paths does not add their coordination.
+An independent restore test remains necessary. Standalone rotation still requires inactive, disabled guards and a stopped
+controller. New managed requests coordinate rotation through the running
+controller; changing installation paths alone does not add that behavior.

@@ -30,7 +30,7 @@ class PrepareDiskTests(unittest.TestCase):
         self.assertIn("top-level subvolume (ID 5)", result.stdout)
         self.assertIn("current/  Btrfs subvolume", result.stdout)
         self.assertIn("all existing data and its partition table are destroyed", result.stdout)
-        self.assertIn("rotation service is not implemented", result.stdout)
+        self.assertIn("Scheduled rotation is not implemented", result.stdout)
 
     def test_refuses_unconfirmed_disk_without_formatting(self):
         with tempfile.TemporaryDirectory() as directory:

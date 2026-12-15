@@ -3,10 +3,11 @@
 Status: manual runner prototype implemented; scheduled rotation service not
 implemented. See the [plan](../plans/external-disk-rotation.md) for validation.
 
-The [unified-controller design](unified-controller.md) proposes shared
-lifecycle ownership and failure coordination for future scheduling.
-It is not implemented; the current manual runner still requires the separate
-guard and monitor to be inactive and disabled.
+The [unified controller](unified-controller.md) now implements shared
+lifecycle ownership for manual rotation in this checkout; it is not deployed.
+Its worker delegates container transitions through private IPC. Standalone
+rotation still requires inactive, disabled guards and a stopped controller.
+Scheduling and exchange monitoring remain deferred.
 
 ## Selected behavior
 
@@ -144,7 +145,7 @@ is an error, not a safe-removal indication.
 Before pausing Duplicati, the runner persists a source-operation marker
 containing the selected container and snapshot path. It checks the source
 and data mounts and the container's actual binds and restart policy, refuses
-an active storage guard, pauses and rechecks the server, and requests a
+an active storage guard in standalone mode, pauses and rechecks the server, and requests a
 graceful Docker stop without a forced-kill timeout. It validates the source
 layout while the container is stopped, snapshots the parent read-only, and
 restarts the same container before copying. The operator must prevent manual
@@ -164,8 +165,11 @@ writer lock. In the previously deployed 2.4.1.2 source, status uses the
 queue's current task, while the queue also supports immediate operations.
 The deployment must establish and test coordination for these operations,
 manual access, independent Duplicati processes and service restarts before
-claiming a consistent snapshot. The existing storage guard is separate and
-its restart, monitor and emergency paths must be coordinated with rotation.
+claiming a consistent snapshot. The new controller serializes owned
+transitions, continues storage checks while copying and latches no-restart
+faults before canceling workers. This does not exclude privileged Docker
+users or independent writers. The older installed guard remains separate
+until approved controller cutover.
 For the PoC, the owner accepts an operational restriction: operators and
 other tools must not use Duplicati during the short snapshot window.
 Independent processes must never write the managed repository. Queued work

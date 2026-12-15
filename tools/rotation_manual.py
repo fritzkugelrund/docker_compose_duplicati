@@ -164,7 +164,7 @@ def finish_disk_journal(journal, disk_journal, record, outcome):
     disk_journal.finish(record, state, outcome, current.uuid)
 
 
-def execute(config, command, selected=None, confirm_root_mirror=False):
+def execute(config, command, selected=None, confirm_root_mirror=False, *, lifecycle=None):
     state_path = Path(config["state_directory"])
     journal = RotationJournal(state_path)
     with operation_lock(state_path):
@@ -224,7 +224,8 @@ def execute(config, command, selected=None, confirm_root_mirror=False):
                 raise ManualRotationError("Disk journal and current subvolume do not match")
             if disk_state["status"] == "in-progress":
                 raise ManualRotationError("Disk journal reports an unresolved rotation; investigate first")
-            source = SourceSnapshot(config["source"], api, state_path)
+            source = (SourceSnapshot(config["source"], api, state_path) if lifecycle is None else
+                      SourceSnapshot(config["source"], api, state_path, lifecycle=lifecycle))
             with source.capture() as repository:
                 logging.info("Copying the source snapshot to the external disk")
                 selector = config["source"]["repository"]

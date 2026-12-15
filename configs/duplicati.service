@@ -1,17 +1,22 @@
 [Unit]
-Description=Guarded Duplicati
-OnFailure=duplicati-emergency.service
-Requires=docker.service duplicati-monitor.timer
-After=docker.service duplicati-monitor.timer network-online.target
+Description=Duplicati manager and rotation controller
+Requires=docker.service
+After=docker.service network-online.target
 Wants=network-online.target
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/bin/python3 /usr/local/lib/duplicati-backup/duplicati_manager.py start
-ExecStop=/usr/bin/python3 /usr/local/lib/duplicati-backup/duplicati_manager.py stop
+Type=notify
+NotifyAccess=main
+RuntimeDirectory=duplicati-backup
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 /usr/local/lib/duplicati-backup/duplicati_manager.py serve
+ExecStopPost=/usr/bin/python3 /usr/local/lib/duplicati-backup/duplicati_manager.py cleanup
+WatchdogSec=180
+Restart=no
+KillMode=control-group
 TimeoutStartSec=240
-TimeoutStopSec=90
+TimeoutStopSec=150
 
 [Install]
 WantedBy=multi-user.target

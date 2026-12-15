@@ -44,14 +44,11 @@ mkdir -m 755 "$tool_dir"
 install -m 644 "$project_dir/compose.yaml" "$destination/compose.yaml"
 install -m 600 "$project_dir/configs/compose.env" "$destination/configs/compose.env"
 install -m 600 "$project_dir/configs/manager.json" "$destination/configs/manager.json"
-for tool in duplicati_manager.py duplicati_rotation_api.py rotation_disk.py rotation_external.py \
+for tool in duplicati_manager.py duplicati_controller.py duplicati_rotation_api.py rotation_disk.py rotation_external.py \
     rotation_journal.py rotation_disk_journal.py rotation_manual.py rotation_source.py inspect_rotation_disk.py \
     prepare_rotation_disk.py backup_recovery_material.py; do
     install -m 644 "$project_dir/tools/$tool" "$tool_dir/$tool"
 done
 install -m 644 "$project_dir/configs/duplicati.service" "$unit_dir/duplicati.service"
-install -m 644 "$project_dir/configs/duplicati-monitor.service" "$unit_dir/duplicati-monitor.service"
-install -m 644 "$project_dir/configs/duplicati-monitor.timer" "$unit_dir/duplicati-monitor.timer"
-install -m 644 "$project_dir/configs/duplicati-emergency.service" "$unit_dir/duplicati-emergency.service"
 systemctl daemon-reload
-echo "Installed guard and units. Nothing was enabled or started."
+echo "Installed controller and unit. Nothing was enabled or started."
