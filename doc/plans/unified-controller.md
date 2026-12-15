@@ -1,6 +1,7 @@
 # Unified Duplicati controller
 
-Status: core/manual controller implemented and locally tested; not deployed.
+Status: core/manual controller implemented and locally tested; activated on
+`host-node1` on 2026-12-15, with boot startup still disabled.
 Scheduling, exchange monitoring and remote notifications are deferred.
 
 ## Goal and feasibility
@@ -35,8 +36,71 @@ Local validation: 180 helper tests passed, including real supervised Python
 processes, private socket communication, timeout reaping and worker cancellation.
 Installer shell syntax, offline `systemd-analyze verify`, CLI help and
 `git diff --check` passed. Pylance reports no diagnostics in the changed
-runtime modules checked. Python 3.11 syntax compatibility was checked; target
-host runtime behavior and service/device acceptance remain unverified.
+runtime modules checked. Python 3.11 syntax compatibility was checked;
+full service/device failure and recovery acceptance remains outstanding.
+
+## Initial controller activation (2026-12-15)
+
+The owner installed the new helper/unit snapshot. A direct `serve` invocation
+reported an existing generic failure-cleanup fault. Before changing the host,
+read-only checks confirmed matching manager/rotation settings, source and
+data mount/device identities, source subvolume identity, container
+identity/binds/restart policy, no source marker, no pending external
+transaction, no rotation mapper or source snapshot, and an empty unmounted
+external path. No earlier systemd execution/journal entry established the
+original fault trigger.
+
+With explicit owner approval, `reset-fault` cleared the latch and
+`systemctl start duplicati.service` activated the controller. Status reported
+`running`, no fault, and the same existing container ID running without
+recreation. Systemd reported an active service and watchdog notifications.
+Boot startup was not enabled, no rotation was requested, and live failure
+injection/restore acceptance remains outstanding.
+
+## Approved HTTPS endpoint maintenance (2026-12-15)
+
+The owner requested HTTPS on port 443 and approved updating the installed
+manager configuration and recreating the container. This is feasible because
+Duplicati has dedicated network addresses, its official image supports
+`DUPLICATI__WEBSERVICE_PORT`, and the existing certificate already covers
+`backup.int.harzweg.lan`. Port 443 was checked unused on the host-access
+address. No proxy or host port publication is needed.
+
+Preserve the current image ID, settings key, data/repository binds, enrolled
+disks and journals. Check idle state, stop the controller gracefully, retain
+private configuration/credential rollback evidence, change the Compose
+listener and API origin, and remove only the verified stopped container
+without deleting volumes. Let the manager create its replacement and pin
+the new identity. Verify trusted HTTPS on 443, closure of 8200, controller
+health and a fresh authenticated API status. Boot enablement stays unchanged.
+
+The API origin changes, so preserve old credentials privately and require a
+fresh interactive login for the portless URL. The owner accepted this
+additional login. Do not rewrite token origin bindings or automatically
+restore old rotating credentials.
+
+The first controlled stop exposed a real shutdown bug on Python 3.14:
+closing the asyncio Unix server already removes its socket, so a second
+unconditional unlink raised `FileNotFoundError` and caused failure cleanup
+to latch a fault. The container stopped cleanly, and maintenance aborted
+before changing configuration. A regression using a real Unix socket
+reproduced the error; cleanup now uses `unlink(missing_ok=True)`. The fix was
+tested and installed before resetting this diagnosed maintenance fault.
+
+Result: the manager recreated the container with the same image, key and
+data/repository binds, listening on 443. Certificate-verified HTTPS returned
+200 through the host bridge, normal LAN IPv4 DNS and the dedicated LAN IPv6
+address. Port 8200 refused connections. Fresh interactive API login and
+repeated token refresh succeeded. A final controlled stop/start verified
+clean shutdown without a fault, unchanged replacement container identity,
+and working HTTPS/API credentials after restart. The 59 targeted controller,
+manager and API tests passed. Boot startup remains disabled; no rotation ran.
+
+Protected configuration/old-origin credential evidence is retained under
+`/var/lib/duplicati-backup/https443-before-20261215T140708Z`; the pre-fix
+controller was retained in the earlier `https443-before-20261215T140155Z`
+snapshot. These are investigation/rollback evidence, not instructions to
+replay stale credentials or restore the socket cleanup bug.
 
 ## Work and acceptance gates
 

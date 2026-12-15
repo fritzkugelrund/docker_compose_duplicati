@@ -4,7 +4,7 @@ Status: manual runner prototype implemented; scheduled rotation service not
 implemented. See the [plan](../plans/external-disk-rotation.md) for validation.
 
 The [unified controller](unified-controller.md) now implements shared
-lifecycle ownership for manual rotation in this checkout; it is not deployed.
+lifecycle ownership for manual rotation and is active on `host-node1`.
 Its worker delegates container transitions through private IPC. Standalone
 rotation still requires inactive, disabled guards and a stopped controller.
 Scheduling and exchange monitoring remain deferred.
@@ -169,7 +169,7 @@ claiming a consistent snapshot. The new controller serializes owned
 transitions, continues storage checks while copying and latches no-restart
 faults before canceling workers. This does not exclude privileged Docker
 users or independent writers. The older installed guard remains separate
-until approved controller cutover.
+on installations that have not completed controller cutover.
 For the PoC, the owner accepts an operational restriction: operators and
 other tools must not use Duplicati during the short snapshot window.
 Independent processes must never write the managed repository. Queued work

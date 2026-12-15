@@ -5,6 +5,7 @@ services:
     image: ${DUPLICATI_IMAGE:?Set DUPLICATI_IMAGE in configs/compose.env}
     environment:
       TZ: ${TZ:-Europe/Berlin}
+      DUPLICATI__WEBSERVICE_PORT: ${DUPLICATI_WEBSERVICE_PORT:-8200}
       DUPLICATI__DISABLE_DB_ENCRYPTION: "false"
       SETTINGS_ENCRYPTION_KEY: ${DUPLICATI_SETTINGS_ENCRYPTION_KEY:?Set DUPLICATI_SETTINGS_ENCRYPTION_KEY separately}
     volumes:

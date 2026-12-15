@@ -1,7 +1,8 @@
 # Unified Duplicati controller
 
-Status: core and manual rotation implemented; not deployed. Local tests do
-not replace the live acceptance gates in the plan.
+Status: core and manual rotation implemented; controller activated on
+`host-node1` on 2026-12-15. Boot startup remains disabled. Local tests and
+successful startup do not replace the live acceptance gates in the plan.
 See the [plan](../plans/unified-controller.md),
 [predecessor guard](systemd-storage-guard.md) and
 [rotation design](external-disk-rotation.md).
@@ -22,8 +23,8 @@ See the [plan](../plans/unified-controller.md),
 - The entry point is named `duplicati_manager.py`. Compose and `configs/`
   reside directly below `/etc/duplicati-backup`, with project/key selection
   in `configs/manager.json`.
-- The host's installed four-unit guard remains the previous version until
-  approved cutover. Standalone manual rotation still requires inactive,
+- The owner-installed controller is active on `host-node1`; the predecessor
+  guard must remain inactive. Standalone manual rotation still requires inactive,
   disabled guards; managed requests use the new controller. Never run both.
 
 ## Runtime layout

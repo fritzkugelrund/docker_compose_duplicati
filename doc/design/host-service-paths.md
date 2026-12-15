@@ -4,16 +4,17 @@ Status: **implementation in progress; deployment requires a reviewed cutover**. 
 [implementation plan](../plans/host-service-paths.md) covers consolidation and
 migration. Existing host paths remain in force until that work is deployed.
 
-On `host-node1` the guard units now point to the new tool snapshot, but
-remain inactive and disabled. The obsolete PoC installation was removed with
+On `host-node1` the obsolete PoC installation was removed with
 owner approval on 2026-12-14; retained keys remain in the current private
 directory. The rotation configuration targets the new container. The manager
 rename and compatible helper snapshot were deployed on 2026-12-15 without
 starting or enabling units or restarting the container.
-On that installed version, rotation and the guard/monitor must not run
-concurrently. The [unified controller](unified-controller.md) is implemented
-in this checkout but not deployed; managed requests replace that exclusion
-only after approved cutover.
+Later on 2026-12-15, the owner-installed
+[unified controller](unified-controller.md) was activated after an approved
+fault reset and read-only recovery checks. It started the existing stopped
+container without recreation; boot startup remains disabled. Managed
+requests now coordinate rotation; standalone rotation still requires
+inactive, disabled guards and a stopped controller.
 
 Installed unit definitions live only in `/etc/systemd/system/`; repository
 sources remain in `configs/`. On 2026-12-15 the redundant
@@ -21,6 +22,26 @@ sources remain in `configs/`. On 2026-12-15 the redundant
 loaded units and removed without changing unit behavior or activation.
 
 ## Decision and scope
+
+### HTTPS endpoint
+
+Use `https://backup.int.harzweg.lan/` on native HTTPS port 443 after initial
+certificate setup. The dedicated container addresses avoid host port
+conflicts. `DUPLICATI_WEBSERVICE_PORT` in `configs/compose.env` maps to the
+container's `DUPLICATI__WEBSERVICE_PORT`, defaulting to 8200 for initial HTTP
+setup. Activate HTTPS through the UI, verify it on 8200, then explicitly set
+the variable to 443 and recreate the container; this is not Docker port forwarding.
+Reuse the existing hostname certificate and CA; the port setting itself does
+not enable TLS, so new installations must configure HTTPS separately.
+A future reverse proxy can
+preserve the same browser URL but is not needed just to hide a port number.
+
+The rotation API's `api.url` must be updated separately in `rotation.json`:
+use explicit `:8200` while HTTPS still listens there, or the portless HTTPS
+origin on 443. Keep the existing host-bridge connection address.
+Origin-bound API credentials must be
+established by a fresh interactive login when migrating from port 8200;
+do not bypass the binding by editing their origin field.
 
 The owner selected `/etc/duplicati-backup` for host configuration and keys,
 `/usr/local/lib/duplicati-backup` for installed service tools, and

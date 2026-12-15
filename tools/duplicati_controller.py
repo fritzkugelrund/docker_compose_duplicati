@@ -581,7 +581,7 @@ class Controller:
             if self.state["fault"] is None:
                 self.state["state"] = "stopped"
             self.persist()
-            SOCKET.unlink()
+            SOCKET.unlink(missing_ok=True)
         return 1 if self.state["fault"] else 0
 
 

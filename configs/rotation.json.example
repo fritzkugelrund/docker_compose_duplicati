@@ -15,7 +15,7 @@
     "project": "backup"
   },
   "api": {
-    "url": "https://backup.int.harzweg.lan:8200",
+    "url": "https://backup.int.harzweg.lan",
     "connect_ip": "172.30.255.13",
     "ca_file": "/etc/duplicati-backup/ca/duplicati-ca.pem",
     "credentials": "/var/lib/duplicati-backup/api/api-credentials.json"

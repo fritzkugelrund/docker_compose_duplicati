@@ -10,10 +10,14 @@ configuration to `/etc/duplicati-backup`, installed tools to
 `/usr/local/lib/duplicati-backup` and mutable state to
 `/var/lib/duplicati-backup`. Changes in this checkout are not deployed
 automatically; existing hosts must be migrated and reviewed first.
-On `host-node1` the new guard paths and units have been installed but remain
-inactive and disabled. The rotation configuration targets the `backup`
-container. The manager layout and a compatible installed helper snapshot
-were migrated on 2026-12-15 without restarting the container.
+On `host-node1` the manager layout and compatible helper snapshot were
+migrated on 2026-12-15 without restarting the container. Later that day the
+owner-installed unified controller was activated after an approved fault
+reset and read-only recovery/storage checks. The existing container was
+started without recreation. The service is running but boot startup remains
+disabled. The rotation configuration targets the `backup` Compose project.
+Subsequent approved maintenance recreated the container for HTTPS port 443,
+preserving the image, settings key, data binds and existing certificate.
 
 Installed unit files belong only in `/etc/systemd/system/`; the checkout
 retains their source versions. The redundant host `unit-staging` copies were
@@ -23,9 +27,9 @@ were enabled, stopped or restarted.
 The [unified-controller plan](doc/plans/unified-controller.md) and
 [design](doc/design/unified-controller.md) describe the core controller now
 implemented in this checkout: one service owns startup, storage monitoring,
-shutdown and manually requested rotation. **It is not deployed on
-`host-node1`.** The installed four-unit guard remains the previous version;
-do not combine it with the new controller or bypass standalone exclusions.
+shutdown and manually requested rotation. It is active on `host-node1`;
+live failure-injection and independent restore acceptance remain outstanding.
+Do not combine it with the old four-unit guard or bypass standalone exclusions.
 
 The entry point is `tools/duplicati_manager.py`. Installed Compose and
 configuration files reside directly at `/etc/duplicati-backup/compose.yaml`,
@@ -630,6 +634,10 @@ cp -n configs/compose.env.example configs/compose.env
 
 Review and adapt its image, network, storage paths and filesystem identities
 before use. Keep secrets in their separately provisioned locations.
+Keep `DUPLICATI_WEBSERVICE_PORT=8200` for initial setup. After uploading and
+activating an HTTPS certificate in the Duplicati UI, change it to `443` for
+portless access. See [initial HTTP setup and HTTPS activation](#initial-http-setup-and-https-activation)
+for the required container recreation and matching rotation API settings.
 When updating an existing checkout where `configs/compose.env` is tracked,
 back it up outside the checkout first: the Git update removing the tracked
 file may delete the local copy. Restore your host-specific file afterward.
@@ -745,6 +753,75 @@ The key is supplied as a container environment variable and remains visible
 to privileged Docker users.
 
 ## Unified systemd controller
+
+### Initial HTTP setup and HTTPS activation
+
+`DUPLICATI_WEBSERVICE_PORT` in `configs/compose.env` sets the container's
+`DUPLICATI__WEBSERVICE_PORT`. Compose defaults to **8200** if this variable
+is unset or empty; the example explicitly sets it to `8200`. This is the
+native listener, not a Docker host-port mapping.
+
+1. For a new instance, keep `DUPLICATI_WEBSERVICE_PORT=8200` and open
+   `http://backup.int.harzweg.lan:8200/` (use the configured container IP
+   instead if hostname access is not yet allowed). Restrict this initial HTTP access to
+   a trusted setup network: credentials are not protected by TLS yet.
+2. Upload the HTTPS certificate and any required certificate password in the
+   Duplicati UI, save the settings and activate HTTPS. If a restart is
+   required, coordinate it through the manager service rather than starting
+   another container. Verify certificate-valid access at
+   `https://backup.int.harzweg.lan:8200/` before changing the port.
+   See [configuring HTTPS](https://docs.duplicati.com/configuration-and-management/configuring-https).
+3. Set `DUPLICATI_WEBSERVICE_PORT=443` in the deployment configuration.
+   The installed manager reads `/etc/duplicati-backup/configs/compose.env`,
+   not subsequent checkout edits: keep the reviewed checkout configuration
+   and installed snapshot consistent. Existing HTTPS deployments must
+   explicitly retain `443` when adopting this configurable Compose template.
+4. Update `rotation.json` as described below, then recreate the container
+   using the controlled maintenance procedure. Verify
+   **`https://backup.int.harzweg.lan/`** without a port suffix.
+
+Changing the port does not enable HTTPS. The certificate/TLS configuration
+is retained in the server database; its hostname must match the browser/API
+URL. No proxy or host port publication is needed.
+
+### Matching the rotation API configuration
+
+`rotation.json` is plain JSON: its `api.url` is **not automatically derived**
+from `DUPLICATI_WEBSERVICE_PORT`. Keep the scheme and port aligned:
+
+| Web setup | `DUPLICATI_WEBSERVICE_PORT` | `rotation.json` `api.url` |
+| --- | --- | --- |
+| Initial HTTP | `8200` | Not usable: the rotation client requires HTTPS |
+| HTTPS before port change | `8200` | `https://backup.int.harzweg.lan:8200` |
+| HTTPS on the standard port | `443` | `https://backup.int.harzweg.lan` |
+
+The [rotation example](configs/rotation.json.example) represents the final
+HTTPS-on-443 setup. If retaining HTTPS on 8200, change its `api.url`
+accordingly. `api.connect_ip` remains the host-bridge destination IP, without
+a port; the connection port comes from `api.url`. Keep the CA certificate
+and hostname verification configured.
+
+When migrating from 8200, quiesce jobs and stop the controller before updating
+its installed Compose snapshot, `configs/compose.env` and `rotation.json`
+API URL. Preserve private
+rollback material, the existing settings key, database and image version.
+Remove only the verified stopped container without deleting volumes, then
+start the manager so it creates and validates the replacement. Merely
+restarting the manager adopts/starts an existing container and does not apply
+new container environment settings, including a changed port variable.
+
+API credentials are bound to their exact origin. Preserve the old credential
+file privately and perform a fresh interactive API login for the new origin;
+do not edit its origin field or reuse `--replace` across different origins.
+Never automatically restore old rotating credentials during rollback.
+
+On 2026-12-15, this migration completed on `host-node1`. Certificate-verified
+HTTPS returned 200 from the host bridge and from `host-node2` over LAN IPv4
+and IPv6; the old port 8200 refused connections. Fresh API login and refresh
+worked, including after a controlled manager restart. Boot startup remains
+disabled and no rotation was started.
+
+### Controller operation
 
 The [controller design](doc/design/unified-controller.md) and
 [plan](doc/plans/unified-controller.md) replace the separate guard,
@@ -885,7 +962,9 @@ start new rotation requests while using external disks for recovery.
 ### Upgrading from the four-unit guard
 
 This is a reviewed manual cutover, not an automatically executed migration.
-Obtain separate host-change approval; current `host-node1` is not cut over.
+Obtain separate host-change approval. The owner-installed controller on
+`host-node1` was activated on 2026-12-15; this procedure remains applicable
+to older installations.
 
 1. Quiesce Duplicati jobs and other tools. Preserve a protected recovery copy
    of installed tools, configuration and units; record container identity,
@@ -1061,8 +1140,8 @@ verified trust anchor:
 
 ```sh
 curl --noproxy '*' --cacert /path/to/trusted-ca.pem \
-  --connect-to backup.int.harzweg.lan:8200:172.30.255.13:8200 \
-  https://backup.int.harzweg.lan:8200/
+  --connect-to backup.int.harzweg.lan:443:172.30.255.13:443 \
+  https://backup.int.harzweg.lan/
 ```
 
 This preserves certificate verification against `backup.int.harzweg.lan` while
@@ -1110,7 +1189,7 @@ already exists. An authorized operator can then log in interactively:
 
 ```sh
 sudo -A python3 tools/duplicati_rotation_api.py login \
-  --url https://backup.int.harzweg.lan:8200 --connect-ip 172.30.255.13 \
+  --url https://backup.int.harzweg.lan --connect-ip 172.30.255.13 \
   --ca-file /etc/duplicati-backup/ca/duplicati-ca.pem \
   --credentials /var/lib/duplicati-backup/api/api-credentials.json
 ```
@@ -1124,7 +1203,7 @@ With approval, check the API and rotate the refresh token once with:
 
 ```sh
 sudo -A python3 tools/duplicati_rotation_api.py status \
-  --url https://backup.int.harzweg.lan:8200 --connect-ip 172.30.255.13 \
+  --url https://backup.int.harzweg.lan --connect-ip 172.30.255.13 \
   --ca-file /etc/duplicati-backup/ca/duplicati-ca.pem \
   --credentials /var/lib/duplicati-backup/api/api-credentials.json
 ```
@@ -1142,7 +1221,7 @@ For example, to replace the configured credentials on `host-node1`:
 
 ```sh
 sudo -A python3 tools/duplicati_rotation_api.py login --replace \
-  --url https://backup.int.harzweg.lan:8200 --connect-ip 172.30.255.13 \
+  --url https://backup.int.harzweg.lan --connect-ip 172.30.255.13 \
   --ca-file /etc/duplicati-backup/ca/duplicati-ca.pem \
   --credentials /var/lib/duplicati-backup/api/api-credentials.json
 ```

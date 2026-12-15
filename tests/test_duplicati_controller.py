@@ -339,6 +339,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.state["state"], "fault")
 
     async def test_normal_shutdown_and_interrupted_startup_record_different_outcomes(self):
+        start_unix_server = asyncio.start_unix_server
         for interrupted in (False, True):
             with self.subTest(interrupted=interrupted):
                 manager = controller.Controller()
@@ -346,8 +347,6 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
                 runtime.parent.lstat.return_value.st_uid = 0
                 runtime.parent.lstat.return_value.st_mode = 0o40700
                 runtime.parent.resolve.return_value = runtime.parent
-                server = MagicMock()
-                server.wait_closed = AsyncMock()
                 cancelled = asyncio.Event()
                 async def startup(*_args, **_kwargs):
                     if interrupted:
@@ -359,9 +358,13 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
                             cancelled.set()
                     return {"container": IDENTITY}
                 async def listen(*_args, **_kwargs):
+                    path = Path(directory) / "control.sock"
+                    runtime.unlink.side_effect = path.unlink
+                    server = await start_unix_server(lambda reader, writer: writer.close(), path=path)
                     manager.stop_event.set()
                     return server
-                with patch.object(controller, "read_state", return_value=None), \
+                with tempfile.TemporaryDirectory() as directory, \
+                        patch.object(controller, "read_state", return_value=None), \
                         patch.object(controller, "rotation_config", return_value=CONFIG), \
                         patch.object(controller, "operation_lock", return_value=nullcontext()), \
                         patch.object(controller, "SOCKET", runtime), \
