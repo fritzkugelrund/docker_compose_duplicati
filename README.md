@@ -1245,21 +1245,30 @@ root wrapper dumps them next to the data before each backup. See the
 
 1. Copy [configs/ssh-backup.conf.example](configs/ssh-backup.conf.example) to
    the ignored `configs/ssh-backup.conf` and review it.
-2. Create two separate Ed25519 key pairs (SFTP and dump trigger). On the host
-   run `tools/setup-ssh-backup.sh --sftp-pubkey FILE --dump-pubkey FILE`; it is
-   a dry run until `--apply` and needs the owner's approval for host changes.
-   Then validate with `sshd -t` and reload sshd yourself. It needs `acl` and
-   `attr`.
-3. Create a host directory (`DUPLICATI_SSH_CREDENTIALS_ROOT`, mode `0700`, root
-   owned) and put the private dump key as `dump_key`, a `known_hosts` file with
-   the verified host key of `host-node1.bridge`, and
-   [tools/duplicati-pre-backup.sh](tools/duplicati-pre-backup.sh) (executable)
-   in it. Compose mounts it read-only at `/ssh-backup-credentials`. Set
+2. Run [tools/setup-ssh-backup.sh](tools/setup-ssh-backup.sh). Every run is a
+   dry run until `--apply`; host changes need the owner's approval. The
+   credentials directory is `--credentials-dir` or
+   `DUPLICATI_SSH_CREDENTIALS_ROOT` from `configs/compose.env`, and the options
+   can be combined or run on different machines:
+   - `--create-keys` generates separate `sftp_key` and `dump_key` pairs there
+     (never overwriting existing ones).
+   - `--install-on-duplicati [--ssh-host NAME] [--scan-address ADDRESS]` copies
+     [tools/duplicati-pre-backup.sh](tools/duplicati-pre-backup.sh) there and
+     records the SSH host key in `known_hosts` under `NAME` (default
+     `host-node1.bridge`). Verify the printed fingerprint against the host.
+   - `--install-on-host` runs on the SSH source host as root. It creates
+     `ssh_backup` and applies the ACLs, sshd, sudoers and wrapper changes, reading
+     the `.pub` files from the credentials directory (copy them there on another
+     host). Then validate with `sshd -t` and reload sshd yourself. It needs `acl`
+     and `attr`.
+3. The credentials directory must be root-owned with mode `0700` on the
+   Duplicati host; Compose mounts it read-only at `/ssh-backup-credentials`. Set
    `/ssh-backup-credentials/duplicati-pre-backup.sh` as
    `--run-script-before-required` (and a suitable `--run-script-timeout`) in
-   jobs whose sources hold the dump. The stock Duplicati image has no `ssh`
-   client; use the derived `images_duplicati` image (set `DUPLICATI_IMAGE`),
-   otherwise the script aborts the backup.
+   jobs whose sources hold the dump, and `/ssh-backup-credentials/sftp_key` as
+   the SFTP key file. The stock Duplicati image has no `ssh` client; use the
+   derived `images_duplicati` image (set `DUPLICATI_IMAGE`), otherwise the
+   script aborts the backup.
    Sources that already contain their ACLs (tar archives) or hosts without a
    dump need no script.
 4. Jobs use the SSH source with the SFTP key, and the source paths as the
